@@ -162,9 +162,10 @@ export class Aurora {
     this.group.visible = on;
     this.mirror.visible = on;
     if (!on) return;
-    this.mats.forEach((m, i) => {
+    for (let i = 0; i < this.mats.length; i++) {
+      const m = this.mats[i];
       m.uniforms.uTime.value = time;
       m.uniforms.uA.value = k * (i % 2 ? 0.55 : 1.0); // odd entries are the mirrored copies
-    });
+    }
   }
 }

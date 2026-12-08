@@ -1,9 +1,13 @@
 import { Vector3 } from 'three';
-import { JUMPS, type JumpType, PHYS, ROT_AIRTIME, ROT_NAMES, WORLD } from '../core/config';
+import { JUMPS, type JumpType, PHYS, ROT_NAMES, WORLD } from '../core/config';
 import type { Ctx } from '../core/context';
 import type { Actions } from '../core/input';
+import {
+  type AirStepResult, applySkatingFriction, type CollisionResult, computeTakeoff,
+  countRotations as countRotationsPure, decideFacingTransition, type FrictionResult, isQuintReady,
+  judgeLandingRotations, nextJumpType as nextJumpTypePure, resolveCollidersAndBoundary, stepAirMotion,
+} from '../core/physics';
 import { clamp, damp, dampAngle, lerp, TAU, wrapAngle } from '../core/utils';
-import { areaNormal, areaSDF } from '../world/area';
 import { defaultPose, SkaterModel } from './skater';
 
 export type PlayerState = 'skate' | 'air' | 'spin' | 'stumble';
@@ -89,15 +93,19 @@ export class Player {
   lastEdgeTurn = -10;
   invuln = 0;
 
-  private prevBlade: [number, number][] | null = null;
+  private hasPrevBlade = false;
+  private prevLx = 0;
+  private prevLz = 0;
+  private prevRx = 0;
+  private prevRz = 0;
   private emitAcc = 0;
   private sparkAcc = 0;
   private windAcc = 0;
+  private readonly _wind = { strength: 0, radius: 0 };
+  private readonly _airRes: AirStepResult = { y: 0, vy: 0, jumpT: 0, jumpAngle: 0, airRot: 0, landed: false };
+  private readonly _fricRes: FrictionResult = { vx: 0, vz: 0, vf: 0, vr: 0, speed: 0, slip: 0 };
+  private readonly _colRes: CollisionResult = { x: 0, z: 0, vx: 0, vz: 0, colliderImpact: false, wallHitVn: 0, wallNx: 0, wallNz: 0 };
 
-  /** Hitbox top (relative to feet). */
-  get height(): number {
-    return this.bauer > 0.6 ? PHYS.lowHeight : PHYS.bodyHeight;
-  }
   get low(): boolean {
     return this.bauer > 0.6;
   }
@@ -107,23 +115,28 @@ export class Player {
   get chargeTier(): number {
     return this.charge >= 0.95 ? 3 : this.charge >= 0.6 ? 2 : this.charge >= 0.3 ? 1 : 0;
   }
-  /** Wind field produced while spinning. */
+  /** Wind field produced while spinning (reuses internal object to avoid per-frame allocations). */
   get wind(): { strength: number; radius: number } {
-    if (this.state !== 'spin') return { strength: 0, radius: 0 };
+    if (this.state !== 'spin') {
+      this._wind.strength = 0;
+      this._wind.radius = 0;
+      return this._wind;
+    }
     const s = clamp((this.spinRate - 5) / 24, 0, 1);
-    return { strength: s, radius: 2.5 + 6.5 * s };
+    this._wind.strength = s;
+    this._wind.radius = 2.5 + 6.5 * s;
+    return this._wind;
   }
   /** Which jump a takeoff right now would produce. */
   nextJumpType(t = -1): JumpType {
-    if (!this.backward) return 'A';
-    return this.drift || this.jumpCharge(t) >= 0.3 ? 'Lz' : 'T';
+    return nextJumpTypePure(this.backward, this.drift, this.jumpCharge(t));
   }
   /** Charge usable by a jump: the live charge, or the one released < 0.3 s ago. */
   jumpCharge(t: number): number {
     return Math.max(this.charge, t >= 0 && t - this.chargeMemT < 0.3 ? this.chargeMem : 0);
   }
   quintReady(ctx: Ctx): boolean {
-    return ctx.progress.awakened && this.backward && this.jumpCharge(ctx.time) >= 0.95 && (this.goeBoostT > 0 || this.tailwind > 0.5);
+    return isQuintReady(ctx.progress.awakened, this.backward, this.jumpCharge(ctx.time), this.goeBoostT, this.tailwind);
   }
 
   /**
@@ -197,21 +210,20 @@ export class Player {
         kPar = PHYS.kAir;
         kPerp = PHYS.kAir;
         carve = 0;
-        this.jumpT += dt;
-        this.vy -= PHYS.gravity * dt;
-        this.y += this.vy * dt;
-        const k = clamp(this.jumpT / (this.jumpDur * 0.9), 0, 1);
-        this.jumpAngle = this.jumpTurns * TAU * (k * k * (3 - 2 * k) * 0.25 + k * 0.75);
-        const done = this.countRotations(this.jumpAngle);
-        if (done !== this.airRot) {
-          this.airRot = done;
-          if (done > 0) {
-            ctx.hud.trickLive(`${jumpCode(done, this.jumpType)}  ${jumpName(done, this.jumpType)}`, done === 5 ? '5回転!! 着氷の瞬間に Space' : '回転中… 着氷の瞬間に Space で GOE');
-            ctx.audio.chime(523.25 * Math.pow(1.122, done), 0.05, 0.5);
+        const air = stepAirMotion(this.y, this.vy, this.jumpT, this.jumpDur, this.jumpTurns, this.jumpType, dt, this._airRes);
+        this.y = air.y;
+        this.vy = air.vy;
+        this.jumpT = air.jumpT;
+        this.jumpAngle = air.jumpAngle;
+        if (air.airRot !== this.airRot) {
+          this.airRot = air.airRot;
+          if (air.airRot > 0) {
+            ctx.hud.trickLive(`${jumpCode(air.airRot, this.jumpType)}  ${jumpName(air.airRot, this.jumpType)}`, air.airRot === 5 ? '5回転!! 着氷の瞬間に Space' : '回転中… 着氷の瞬間に Space で GOE');
+            ctx.audio.chime(523.25 * Math.pow(1.122, air.airRot), 0.05, 0.5);
           }
         }
         if (jumpPressed) this.lastJumpPress = t;
-        if (this.y <= 0 && this.vy < 0) this.touchdown(ctx);
+        if (air.landed) this.touchdown(ctx);
         break;
       }
       case 'spin': {
@@ -233,15 +245,13 @@ export class Player {
         // W / ↑ always means "skate forward": turn round if we are rolling backward
         const fwdKey = a.push > 0.05;
         const backKey = a.brake > 0.3 && !fwdKey;
-        if (fwdKey && this.backward && this.turnT < 0) {
-          if (this.speed < 2.5) this.faceSwap(false);
-          else this.threeTurn(ctx);
+        if (backKey && !this.backward && this.turnT < 0 && this.brake < 0.05) {
+          this.brakeFace = this.speed > 0.5 ? Math.atan2(this.vx, this.vz) : this.heading;
         }
-        // S / ↓ while facing forward: hockey stop, then glide off backward
-        if (backKey && !this.backward && this.turnT < 0) {
-          if (this.brake < 0.05) this.brakeFace = this.speed > 0.5 ? Math.atan2(this.vx, this.vz) : this.heading;
-          if (this.speed < 1.6) this.faceSwap(true, this.brakeFace);
-        }
+        const facingAction = decideFacingTransition(this.backward, this.speed, this.turnT, a.push, a.brake);
+        if (facingAction === 'faceSwapForward') this.faceSwap(false);
+        else if (facingAction === 'threeTurnForward') this.threeTurn(ctx);
+        else if (facingAction === 'faceSwapBackward') this.faceSwap(true, this.brakeFace);
         if (this.spinQueued && this.bauer < 0.4) {
           this.spinQueued = false;
           this.state = 'spin';
@@ -326,22 +336,14 @@ export class Player {
     this.bauer = damp(this.bauer, this.state === 'skate' ? bauerTarget : 0, 7, dt);
     this.pushing = damp(this.pushing, pushTarget, 5, dt);
 
-    // ---- velocity decomposition along facing (f) and right (r)
-    const fx = Math.sin(this.heading), fz = Math.cos(this.heading);
-    const rx = -fz, rz = fx;
-    let vf = this.vx * fx + this.vz * fz + addVf;
-    let vr = this.vx * rx + this.vz * rz;
-    const vr0 = vr;
-    vf *= Math.exp(-kPar * dt);
-    vr *= Math.exp(-kPerp * dt);
-    const lost = Math.abs(vr0) - Math.abs(vr);
-    vf += (vf >= 0 ? 1 : -1) * lost * carve;
-    this.vx = fx * vf + rx * vr;
-    this.vz = fz * vf + rz * vr;
-    this.vf = vf;
-    this.vr = vr;
-    this.slip = Math.abs(vr);
-    this.speed = Math.hypot(this.vx, this.vz);
+    // ---- velocity decomposition along facing (f) and right (r) with energy-conserving carve & speed cap
+    const fr = applySkatingFriction(this.vx, this.vz, this.heading, addVf, kPar, kPerp, carve, dt, PHYS.maxSpeed, this._fricRes);
+    this.vx = fr.vx;
+    this.vz = fr.vz;
+    this.vf = fr.vf;
+    this.vr = fr.vr;
+    this.slip = fr.slip;
+    this.speed = fr.speed;
     this.turnRate = wrapAngle(this.heading - prevHeading) / Math.max(dt, 1e-4);
 
     // ---- tailwind detection
@@ -413,29 +415,20 @@ export class Player {
 
   /** Completed rotations for an air angle (an Axel needs the extra half turn first). */
   countRotations(angle: number): number {
-    const extra = this.jumpType === 'A' ? Math.PI : 0;
-    return Math.max(0, Math.floor((angle - extra) / TAU + 1e-3));
+    return countRotationsPure(angle, this.jumpType);
   }
 
   /** Take off. startY > 0 when launched from a ramp. */
   takeoff(ctx: Ctx, extraVy: number, startY: number): void {
-    const type = this.nextJumpType(ctx.time);
-    const quint = this.quintReady(ctx) && type !== 'A';
-    const charge = this.jumpCharge(ctx.time);
-    let vy = 5.4 + 0.27 * this.speed + 3.6 * charge + (ctx.progress.level >= 2 ? 0.6 : 0) + extraVy;
-    if (quint) vy = Math.max(vy, 14.6);
-    // airtime from the launch height to the ice decides how many turns fit
-    const T = (vy + Math.sqrt(vy * vy + 2 * PHYS.gravity * startY)) / PHYS.gravity;
-    let n = 1;
-    while (n < 5 && T >= ROT_AIRTIME[n + 1]) n++;
-    // the fifth turn only exists in the awakened world (and never for the Axel)
-    const cap = type === 'A' ? JUMPS.A.max : ctx.progress.awakened ? 5 : 4;
-    n = Math.min(n, cap);
-    this.vy = vy;
-    this.jumpDur = T;
-    this.jumpRot = n;
-    this.jumpType = type;
-    this.jumpTurns = n + (type === 'A' ? 0.5 : 0);
+    const launch = computeTakeoff(
+      this.speed, this.jumpCharge(ctx.time), this.backward, this.drift,
+      ctx.progress.level, ctx.progress.awakened, this.goeBoostT, this.tailwind, extraVy, startY,
+    );
+    this.vy = launch.vy;
+    this.jumpDur = launch.dur;
+    this.jumpRot = launch.rot;
+    this.jumpType = launch.type;
+    this.jumpTurns = launch.turns;
     this.faceBase = this.backward ? Math.PI : 0;
     this.turnT = -1;
     this.charge = 0;
@@ -448,21 +441,20 @@ export class Player {
     this.chargeMemT = -10;
     this.lastJumpPress = -10;
     this.y = startY;
-    this.prevBlade = null;
-    ctx.events.emit('takeoff', { rotations: n, type });
-    ctx.audio.takeoff(n);
-    ctx.hud.trick(JUMPS[type].name, n === 5 ? 'クイントの踏み切り!! — 着氷の瞬間に Space' : '回転を数える… 着氷の瞬間に Space で GOE');
+    this.hasPrevBlade = false;
+    ctx.audio.takeoff(launch.rot);
+    ctx.hud.trick(JUMPS[launch.type].name, launch.rot === 5 ? 'クイントの踏み切り!! — 着氷の瞬間に Space' : '回転を数える… 着氷の瞬間に Space で GOE');
     _v.set(this.x, 0.1 + startY, this.z);
     ctx.shavings.burst(_v, 10, 2.5, 2, 0.6, 0.1, 0.95, 0.97, 1);
-    if (quint) ctx.sparkles.burst(_v, 40, 5, 4, 1, 0.16, 1, 0.9, 0.55, 1);
+    if (launch.quint) ctx.sparkles.burst(_v, 40, 5, 4, 1, 0.16, 1, 0.9, 0.55, 1);
   }
 
   private touchdown(ctx: Ctx): void {
     this.y = 0;
     this.vy = 0;
     this.state = 'skate';
-    // the judged rotation count is exactly what the body turned in the air
-    const n = Math.max(1, this.countRotations(this.jumpAngle));
+    // the judged rotation count is exactly what the body turned in the air (clamped to catalog max)
+    const n = judgeLandingRotations(this.jumpAngle, this.jumpType);
     this.jumpAngle = 0;
     this.jumpRot = n;
     // every landing ends on a back-outside edge
@@ -537,7 +529,6 @@ export class Player {
       this.vz += fz * amount;
       this.boostT = 0.3 + tier * 0.25;
       this.charge = 0;
-      ctx.events.emit('boost', { tier, amount });
       ctx.audio.boost(tier);
       ctx.hud.trick(['', 'エッジブースト', 'スーパーエッジ', 'ウルトラエッジ'][tier], `チャージ Lv.${tier}`);
       const c = TIER_COLORS[tier];
@@ -555,49 +546,22 @@ export class Player {
   }
 
   private collide(ctx: Ctx): void {
-    const R = PHYS.radius;
-    for (const c of ctx.colliders) {
-      const dx = this.x - c.x, dz = this.z - c.z;
-      const d = Math.hypot(dx, dz);
-      const min = c.r + R;
-      if (d < min && d > 1e-5) {
-        const nx = dx / d, nz = dz / d;
-        this.x = c.x + nx * min;
-        this.z = c.z + nz * min;
-        const vn = this.vx * nx + this.vz * nz;
-        if (vn < 0) {
-          this.vx -= nx * vn * 1.3;
-          this.vz -= nz * vn * 1.3;
-          if (vn < -7 && this.state === 'skate') {
-            ctx.audio.bump();
-            ctx.shake(0.2);
-          }
-        }
-      }
+    const col = resolveCollidersAndBoundary(this.x, this.z, this.vx, this.vz, ctx.colliders, ctx.expanded, this._colRes);
+    this.x = col.x;
+    this.z = col.z;
+    this.vx = col.vx;
+    this.vz = col.vz;
+    if (col.colliderImpact && this.state === 'skate') {
+      ctx.audio.bump();
+      ctx.shake(0.2);
     }
-    // the edge of the ice — the fog wall while sealed, the glowing ice wall after (area.ts is the only boundary)
-    const sd = areaSDF(this.x, this.z, ctx.expanded);
-    if (sd > 0) {
-      const [nx, nz] = areaNormal(this.x, this.z);
-      this.x -= nx * sd;
-      this.z -= nz * sd;
-      const vn = this.vx * nx + this.vz * nz;
-      if (vn > 0) {
-        // a soft rebound: 35% of the approach speed comes back, the glide along the wall loses a little
-        this.vx -= nx * vn * 1.35;
-        this.vz -= nz * vn * 1.35;
-        const slow = 1 - Math.min(0.22, vn * 0.022);
-        this.vx *= slow;
-        this.vz *= slow;
-        if (vn > 3.5 && ctx.time - this.wallHitT > 0.35) {
-          this.wallHitT = ctx.time;
-          ctx.audio.bump();
-          ctx.shake(Math.min(0.3, 0.08 + vn * 0.015));
-          _v.set(this.x + nx * 0.4, 0.5, this.z + nz * 0.4);
-          ctx.shavings.burst(_v, 10 + Math.round(vn), 2.5, 2.2, 0.6, 0.11, 0.95, 0.97, 1);
-          if (ctx.expanded) ctx.sparkles.burst(_v, 8, 2.5, 2, 0.7, 0.12, 0.5, 1, 0.8, 1);
-        }
-      }
+    if (col.wallHitVn > 3.5 && ctx.time - this.wallHitT > 0.35) {
+      this.wallHitT = ctx.time;
+      ctx.audio.bump();
+      ctx.shake(Math.min(0.3, 0.08 + col.wallHitVn * 0.015));
+      _v.set(this.x + col.wallNx * 0.4, 0.5, this.z + col.wallNz * 0.4);
+      ctx.shavings.burst(_v, 10 + Math.round(col.wallHitVn), 2.5, 2.2, 0.6, 0.11, 0.95, 0.97, 1);
+      if (ctx.expanded) ctx.sparkles.burst(_v, 8, 2.5, 2, 0.7, 0.12, 0.5, 1, 0.8, 1);
     }
   }
 
@@ -649,32 +613,34 @@ export class Player {
     p.time = t;
   }
 
-  /** Blade marks, ice shavings and edge sparks. */
+  /** Blade marks, ice shavings and edge sparks (zero-allocation). */
   private blades(dt: number, ctx: Ctx): void {
     if (this.state === 'air' || this.y > 0.05) {
-      this.prevBlade = null;
+      this.hasPrevBlade = false;
       return;
     }
     const yaw = this.visualYaw;
     const rx = -Math.cos(yaw), rz = Math.sin(yaw);
     const half = lerp(0.2, 0.36, this.bauer) + 0.08 * this.brake;
-    const cur: [number, number][] = [
-      [this.x + rx * half, this.z + rz * half],
-      [this.x - rx * half, this.z - rz * half],
-    ];
+    const lx = this.x + rx * half, lz = this.z + rz * half;
+    const rxp = this.x - rx * half, rzp = this.z - rz * half;
     const trail = ctx.ice.trail;
     const slip = this.state === 'spin' ? 1.5 : this.slip;
-    if (this.prevBlade) {
-      const moved = Math.hypot(cur[0][0] - this.prevBlade[0][0], cur[0][1] - this.prevBlade[0][1]);
-      if (moved > 2.5) this.prevBlade = cur;
-      else if (moved > 0.11) {
+    if (this.hasPrevBlade) {
+      const moved = Math.hypot(lx - this.prevLx, lz - this.prevLz);
+      if (moved > 2.5) {
+        this.prevLx = lx; this.prevLz = lz; this.prevRx = rxp; this.prevRz = rzp;
+      } else if (moved > 0.11) {
         const w = clamp(1.2 + slip * 0.3, 1.2, 3.6);
         const alpha = clamp(0.28 + slip * 0.06, 0.28, 0.62);
-        for (let i = 0; i < 2; i++) trail.segment(this.prevBlade[i][0], this.prevBlade[i][1], cur[i][0], cur[i][1], w, alpha);
+        trail.segmentPair(this.prevLx, this.prevLz, lx, lz, this.prevRx, this.prevRz, rxp, rzp, w, alpha);
         if (this.brake > 0.2 && this.speed > 1) trail.scrape(this.x, this.z, 0.55, 0.1 * this.brake);
-        this.prevBlade = cur;
+        this.prevLx = lx; this.prevLz = lz; this.prevRx = rxp; this.prevRz = rzp;
       }
-    } else this.prevBlade = cur;
+    } else {
+      this.hasPrevBlade = true;
+      this.prevLx = lx; this.prevLz = lz; this.prevRx = rxp; this.prevRz = rzp;
+    }
 
     // shavings
     const spinAmt = this.state === 'spin' ? this.spinRate * 0.05 : 0;
@@ -684,7 +650,8 @@ export class Player {
     let guard = 0;
     while (this.emitAcc >= 1 && guard++ < 12) {
       this.emitAcc -= 1;
-      const b = cur[Math.random() < 0.5 ? 0 : 1];
+      const left = Math.random() < 0.5;
+      const bx = left ? lx : rxp, bz = left ? lz : rzp;
       const s = 1.5 + Math.random() * 3.5;
       let dx = sdirX * s + this.vx * 0.45 + (Math.random() - 0.5) * 1.5;
       let dz = sdirZ * s + this.vz * 0.45 + (Math.random() - 0.5) * 1.5;
@@ -693,7 +660,7 @@ export class Player {
         dx = Math.cos(a) * s;
         dz = Math.sin(a) * s;
       }
-      ctx.shavings.emit(b[0], 0.05, b[1], dx, 1.2 + Math.random() * 2.6, dz, 0.5 + Math.random() * 0.6,
+      ctx.shavings.emit(bx, 0.05, bz, dx, 1.2 + Math.random() * 2.6, dz, 0.5 + Math.random() * 0.6,
         0.07 + Math.random() * 0.08, 0.93, 0.96, 1, 0.95, 9, 2.2);
     }
     this.emitAcc = Math.min(this.emitAcc, 3);
@@ -704,8 +671,8 @@ export class Player {
       const c = TIER_COLORS[this.chargeTier];
       while (this.sparkAcc >= 1) {
         this.sparkAcc -= 1;
-        const b = cur[Math.random() < 0.5 ? 0 : 1];
-        ctx.sparkles.emit(b[0], 0.06, b[1], (Math.random() - 0.5) * 2 - this.vx * 0.15, 0.8 + Math.random() * 1.8,
+        const left = Math.random() < 0.5;
+        ctx.sparkles.emit(left ? lx : rxp, 0.06, left ? lz : rzp, (Math.random() - 0.5) * 2 - this.vx * 0.15, 0.8 + Math.random() * 1.8,
           (Math.random() - 0.5) * 2 - this.vz * 0.15, 0.25 + Math.random() * 0.25, 0.08 + this.chargeTier * 0.03,
           c[0], c[1], c[2], 1, 4, 1);
       }

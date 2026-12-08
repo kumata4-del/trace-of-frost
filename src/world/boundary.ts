@@ -17,13 +17,12 @@ export class Boundary {
   readonly root = new Group();
   private floor: ShaderMaterial;
   private curtain: ShaderMaterial;
-  private k = 0;
 
   constructor() {
     const edge = OUTER.wallR + PHYS.radius;
     const common = /* glsl */ `
       uniform float uA, uTime;
-      uniform vec3 uGreen, uWarm;
+      uniform vec3 uGreen;
       const vec3 VIOLET = vec3(0.62, 0.48, 1.0);
       // aurora hue drifting slowly around the lake
       vec3 hue(float ang, float h) {
@@ -32,7 +31,7 @@ export class Boundary {
         return mix(c, VIOLET, clamp(h, 0.0, 1.0));
       }
     `;
-    const uniforms = () => ({ uA: { value: 0 }, uTime: { value: 0 }, uGreen: { value: PAL.aurora }, uWarm: { value: PAL.warm }, uEdge: { value: edge } });
+    const uniforms = () => ({ uA: { value: 0 }, uTime: { value: 0 }, uGreen: { value: PAL.aurora }, uEdge: { value: edge } });
 
     // frozen border line + pool of light on the ice
     this.floor = new ShaderMaterial({
@@ -106,16 +105,11 @@ export class Boundary {
 
   /** k: 0 = sealed (hidden) … 1 = the open lake's wall is fully lit. */
   update(time: number, k: number): void {
-    this.k = k;
     this.root.visible = k > 0.002;
     if (!this.root.visible) return;
-    for (const m of [this.floor, this.curtain]) {
-      m.uniforms.uA.value = k;
-      m.uniforms.uTime.value = time;
-    }
-  }
-
-  get lit(): number {
-    return this.k;
+    this.floor.uniforms.uA.value = k;
+    this.floor.uniforms.uTime.value = time;
+    this.curtain.uniforms.uA.value = k;
+    this.curtain.uniforms.uTime.value = time;
   }
 }

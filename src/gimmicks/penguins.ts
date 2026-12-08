@@ -7,7 +7,7 @@ import { clamp, damp, dampAngle, mulberry32, TAU, wrapAngle } from '../core/util
 import { areaRadius } from '../world/area';
 import type { Ice } from '../world/ice';
 import { bake, shadowed, toon } from '../render/materials';
-import { makeStripeTexture, makeToonGradient } from '../render/textures';
+import { getToonGradient, makeStripeTexture } from '../render/textures';
 
 type PState = 'idle' | 'alert' | 'charge' | 'recover';
 
@@ -44,7 +44,7 @@ function buildPenguin(): Pick<Penguin, 'root' | 'body' | 'flippers' | 'feet' | '
   const orange = toon('#ee8a26');
   const eyeWhite = toon('#ffffff');
   const pupilM = toon('#15161c');
-  stripeMat ??= new MeshToonMaterial({ map: makeStripeTexture(), gradientMap: makeToonGradient() });
+  stripeMat ??= new MeshToonMaterial({ map: makeStripeTexture(), gradientMap: getToonGradient() });
   const root = new Group();
   const body = new Group();
   root.add(body);
@@ -282,7 +282,6 @@ export class Penguins {
                   ctx.audio.boost(2);
                   _v.set(p.x, 0.3, p.z);
                   ctx.sparkles.burst(_v, 24, 4, 2, 0.6, 0.14, 1, 0.8, 0.4, 1);
-                  ctx.events.emit('progress', undefined);
                 } else {
                   ctx.hud.toast('かわした!  エッジターン (Shift+左右) 中にかわすと共鳴ボーナス');
                 }
@@ -350,21 +349,23 @@ export class Penguins {
       g.body.rotation.z = Math.sin(g.walkPhase) * 0.16 * moving;
       g.body.rotation.x = g.state === 'charge' ? 0.32 : 0.04 * moving;
       g.body.position.y = Math.abs(Math.sin(g.walkPhase)) * 0.06 * moving;
-      g.feet.forEach((f, i) => {
+      for (let i = 0; i < g.feet.length; i++) {
+        const f = g.feet[i];
         const ph = g.walkPhase + (i ? Math.PI : 0);
         f.position.y = 0.03 + Math.max(0, Math.sin(ph)) * 0.08 * moving;
         f.position.z = 0.12 + Math.cos(ph) * 0.1 * moving;
-      });
+      }
       const flap = g.spread > 0.3 ? Math.sin(g.t * 22) * 0.35 * g.spread : 0;
-      g.flippers.forEach((f, i) => {
+      for (let i = 0; i < g.flippers.length; i++) {
+        const f = g.flippers[i];
         const s = i === 0 ? 1 : -1;
         f.rotation.z = s * (0.15 + g.spread * 1.25 + flap);
         f.rotation.x = -0.2 * g.spread;
-      });
+      }
       const wind = clamp(nsp / 9, 0, 1);
-      g.scarf.forEach((s, i) => {
-        s.rotation.x = (i === 0 ? 0.2 + wind * 1.1 : 0.1) + Math.sin(ctx.time * 14 + i + g.walkPhase * 0.2) * (0.1 + 0.25 * wind);
-      });
+      for (let i = 0; i < g.scarf.length; i++) {
+        g.scarf[i].rotation.x = (i === 0 ? 0.2 + wind * 1.1 : 0.1) + Math.sin(ctx.time * 14 + i + g.walkPhase * 0.2) * (0.1 + 0.25 * wind);
+      }
     }
   }
 }

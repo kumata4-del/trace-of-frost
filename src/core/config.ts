@@ -18,8 +18,7 @@ export const PHYS = {
   driftTurnBase: 1.3,
   driftTurnRange: 1.1,
   gravity: 24,
-  bodyHeight: 1.75,
-  lowHeight: 0.9,
+  maxSpeed: 28,
   radius: 0.45,
   backwardCharge: 1.3, // edge-charge multiplier while skating backward
   goeWindow: 0.12, // ± seconds around touchdown
@@ -65,7 +64,6 @@ export const WORLD = {
   orb: { x: 0, z: 0 },
   waveMax: 24,
   guideR: 12.5, // the ritual guide ring around the orb
-  darkZone: { x: -32, z: -26, r: 30 },
   penguinHome: { x: 25, z: 24 },
   islands: [
     { x: -32, z: -26, r: 9, h: 3.4, trees: 16, seed: 11, grove: true },

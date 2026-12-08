@@ -1,4 +1,4 @@
-import { JUMPS, type JumpType, MISSIONS, OUTER, RESONANCE, WORLD, GOALS } from '../core/config';
+import { GOALS, JUMPS, type JumpType, MISSIONS, OUTER, WORLD } from '../core/config';
 import type { Progress } from '../core/context';
 import { mulberry32, TAU } from '../core/utils';
 

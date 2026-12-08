@@ -3,9 +3,7 @@
   --ink-soft: rgba(47, 42, 38, 0.72);
   --paper: #f1e9d8;
   --paper-2: #e7dcc4;
-  --coat: #3d2f6e;
   --gold: #c9a55a;
-  --mustard: #e2a43a;
   --frost: rgba(244, 248, 250, 0.82);
   --hand: 'Klee One', 'Yu Mincho', 'Hiragino Mincho ProN', serif;
   --title: 'IM Fell English', 'Times New Roman', serif;
@@ -87,7 +85,6 @@ kbd {
 @keyframes resPulse { 0% { transform: scale(1.18); color: #9a6b12; } 100% { transform: scale(1); } }
 .hud-seal .rl { font-size: 12.5px; color: var(--ink-soft); letter-spacing: 0.1em; }
 .hud-seal .rn { font-family: var(--title); font-size: 26px; color: #4a3a8a; font-variant-numeric: tabular-nums; line-height: 1; }
-.hud-seal .rg { font-size: 12.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .hud-seal .rb { position: relative; height: 5px; margin: 6px 0 7px; background: rgba(47,42,38,0.14); border-radius: 3px; }
 .hud-seal .rf { height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #8fb7d8, #c9a55a); transition: width 0.4s; }
 .hud-seal[data-level='3'] .rf { background: linear-gradient(90deg, #c9a55a, #f2d27a); box-shadow: 0 0 6px #f2d27a; }

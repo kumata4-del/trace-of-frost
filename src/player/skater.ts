@@ -1,10 +1,10 @@
 import {
   BoxGeometry, CapsuleGeometry, ConeGeometry, CylinderGeometry, DoubleSide, Group, LatheGeometry, Mesh,
-  MeshToonMaterial, Object3D, SphereGeometry, TorusGeometry, Vector2,
+  MeshToonMaterial, Object3D, SphereGeometry, Sprite, TorusGeometry, Vector2,
 } from 'three';
 import { clamp, lerp } from '../core/utils';
 import { bake, makeGlow, PAL, toon } from '../render/materials';
-import { makeCoatTexture, makeKnitTexture, makeScarfTexture, makeToonGradient } from '../render/textures';
+import { getToonGradient, makeCoatTexture, makeKnitTexture, makeScarfTexture } from '../render/textures';
 
 /** Pose parameters blended every frame by the controller. */
 export interface Pose {
@@ -45,27 +45,27 @@ function capsule(r: number, len: number, mat: MeshToonMaterial): Mesh {
   return new Mesh(g, mat);
 }
 
-let grad: ReturnType<typeof makeToonGradient> | null = null;
 function mapped(tex: ReturnType<typeof makeCoatTexture>, double = false): MeshToonMaterial {
-  grad ??= makeToonGradient();
-  const m = new MeshToonMaterial({ map: tex, gradientMap: grad });
+  const m = new MeshToonMaterial({ map: tex, gradientMap: getToonGradient() });
   if (double) m.side = DoubleSide;
   return m;
 }
 
-/** Build into a temporary group, merge by material, move results into target. */
+/** Build into a temporary group, merge by material, dispose temp geometries, move results into target. */
 function baked(target: Group, build: (g: Group) => void): void {
   const tmp = new Group();
   build(tmp);
   const b = bake(tmp);
+  tmp.traverse((o) => {
+    if (o instanceof Mesh) o.geometry.dispose();
+  });
   for (const c of [...b.children]) target.add(c);
 }
 
 /**
- * The heroine (after the character sheet): plum-navy flared coat with a
- * gold-embroidered hem, mustard scarf, ivory cable-knit beret, dark tights,
- * white figure skates with silver blades. A small brass lantern hangs at
- * her hip for the dark grove.
+ * The heroine: plum-navy flared coat with a gold-embroidered hem, mustard scarf,
+ * ivory cable-knit beret, dark tights, white figure skates with silver blades,
+ * and a small brass lantern hanging at her hip.
  */
 export class SkaterModel {
   readonly root = new Group();
@@ -73,8 +73,7 @@ export class SkaterModel {
   readonly hips = new Group();
   readonly torso = new Group();
   readonly head = new Group();
-  readonly lanternGlow: Object3D;
-  readonly lanternCore: Mesh;
+  readonly lanternGlow: Sprite;
   private skirt: Mesh;
   private legs: Leg[] = [];
   private arms: Arm[] = [];
@@ -90,7 +89,6 @@ export class SkaterModel {
     const boot = toon(PAL.boot);
     const heel = toon('#7a5232');
     const blade = toon(PAL.blade, { emissive: '#56606c', emissiveIntensity: 0.5 });
-    const dark = toon('#241a16');
     const hairM = toon(PAL.hair);
     const knitTex = makeKnitTexture();
     knitTex.repeat.set(3, 1.4);
@@ -303,9 +301,9 @@ export class SkaterModel {
       ring.position.y = 0.0;
       g.add(ring);
     });
-    this.lanternCore = new Mesh(new BoxGeometry(0.06, 0.08, 0.06), toon('#ffd690', { emissive: '#ffae45', emissiveIntensity: 1.6 }));
-    this.lanternCore.position.y = -0.09;
-    lanternRig.add(this.lanternCore);
+    const lanternCore = new Mesh(new BoxGeometry(0.06, 0.08, 0.06), toon('#ffd690', { emissive: '#ffae45', emissiveIntensity: 1.6 }));
+    lanternCore.position.y = -0.09;
+    lanternRig.add(lanternCore);
     this.lanternGlow = makeGlow('#ffb260', 0.8, 0.85);
     this.lanternGlow.position.y = -0.09;
     lanternRig.add(this.lanternGlow);
@@ -446,21 +444,25 @@ export class SkaterModel {
     const flare = 1 + p.spin * 0.55 + p.airTuck * 0.12;
     this.skirt.scale.set(flare, 1 - p.spin * 0.22, flare);
     this.skirt.rotation.x = -0.12 * p.wind - this.torso.rotation.x * 0.15 + Math.sin(t * 7) * 0.02 * p.wind;
-    this.skirt.rotation.y = t * p.spin * 0; // (lathe is radially symmetric)
 
     // scarf tails: wind lift + flutter, lag in turns, flung outward in spins
-    // (the tails always drift out to her left in the lake breeze, as on the character sheet)
     const lift = clamp(0.4 + p.wind * 1.05 + p.spin * 0.6 + p.airTuck * 0.5, 0, 1.45);
-    this.scarfTails.forEach((chain, ci) => {
+    const freq = 5 + p.wind * 12;
+    const amp = 0.06 + 0.3 * p.wind + 0.3 * p.spin;
+    const turnLag = clamp(-p.turn * 0.12, -0.6, 0.6);
+    for (let ci = 0; ci < this.scarfTails.length; ci++) {
+      const chain = this.scarfTails[ci];
       const side = (ci ? 0.32 : 0.62) * (1 - p.wind * 0.45);
-      chain.forEach((seg, i) => {
+      const spinOut = p.spin * 0.7 * (ci ? -1 : 1);
+      for (let i = 0; i < chain.length; i++) {
+        const seg = chain[i];
         const k = i / SCARF_SEGS;
-        const flutter = Math.sin(t * (5 + p.wind * 12) - i * 0.9 + ci * 1.7) * (0.06 + 0.3 * p.wind + 0.3 * p.spin) * (0.4 + k);
+        const flutter = Math.sin(t * freq - i * 0.9 + ci * 1.7) * amp * (0.4 + k);
         seg.rotation.x = (i === 0 ? lift : 0.04 * lift) + flutter;
-        seg.rotation.z = (i === 0 ? side + clamp(-p.turn * 0.12, -0.6, 0.6) + p.spin * 0.7 * (ci ? -1 : 1) : 0.03) + flutter * 0.5;
+        seg.rotation.z = (i === 0 ? side + turnLag + spinOut : 0.03) + flutter * 0.5;
         seg.rotation.y = flutter * 0.3;
-      });
-    });
+      }
+    }
 
     // ---- legs
     const reach = clamp(hipH - ANKLE, 0.3, THIGH + SHIN - 0.002);

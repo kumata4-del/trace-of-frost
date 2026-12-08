@@ -1,10 +1,11 @@
-import { ExtrudeGeometry, Group, Mesh, Shape, Vector3 } from 'three';
+import { ExtrudeGeometry, Group, Mesh, Shape, Sprite, Vector3 } from 'three';
 import { GOALS } from '../core/config';
 import type { Ctx } from '../core/context';
 import { makeGlow, toon } from '../render/materials';
 
 interface Star {
   group: Group;
+  glow: Sprite;
   /** where it appeared (the light line to the orb starts here) */
   ox: number;
   oz: number;
@@ -51,21 +52,18 @@ export class ShardManager {
   spawn(ctx: Ctx, x: number, z: number, fromBelow: boolean): void {
     const group = new Group();
     group.add(new Mesh(this.geo, this.mat));
-    group.add(makeGlow('#ffdf9a', 3.0, 0.95));
+    const glow = makeGlow('#ffdf9a', 3.0, 0.95);
+    group.add(glow);
     const y = fromBelow ? -1.3 : HOVER_Y + 0.6;
     group.position.set(x, y, z);
     ctx.scene.add(group);
-    this.list.push({ group, ox: x, oz: z, x, z, y, t: 0, chasing: false, chaseT: 0, collected: false, collectT: 0 });
-  }
-
-  /** Warm light pools of the free stars (written into the ice shader's light slots by the caller). */
-  free(): { x: number; z: number; k: number }[] {
-    return this.list.filter((s) => !s.collected && s.y > -0.4).map((s) => ({ x: s.x, z: s.z, k: Math.min(1, s.t) }));
+    this.list.push({ group, glow, ox: x, oz: z, x, z, y, t: 0, chasing: false, chaseT: 0, collected: false, collectT: 0 });
   }
 
   update(dt: number, ctx: Ctx): void {
     const p = ctx.player;
-    for (const s of this.list) {
+    for (let i = 0; i < this.list.length; i++) {
+      const s = this.list[i];
       if (!s.group.parent) continue;
       s.t += dt;
       if (s.collected) {
@@ -73,7 +71,10 @@ export class ShardManager {
         const k = Math.min(1, s.collectT / 0.35);
         s.group.position.lerp(_v.set(p.x, p.y + 1.2, p.z), k);
         s.group.scale.setScalar(1 - k * 0.9);
-        if (k >= 1) ctx.scene.remove(s.group);
+        if (k >= 1) {
+          ctx.scene.remove(s.group);
+          s.glow.material.dispose();
+        }
         continue;
       }
       s.y += (HOVER_Y - s.y) * (1 - Math.exp(-2.6 * dt));
@@ -81,7 +82,7 @@ export class ShardManager {
       // once risen, a nearby star notices the skater and flies to her — it keeps
       // chasing even if she glides on, and ends up faster than she can skate
       if (s.t > 0.9 && d < MAGNET_R) s.chasing = true;
-      if (s.chasing && d > 0.01) {
+      if (s.chasing && d > 0.01 && dt > 0) {
         s.chaseT += dt;
         const sp = Math.min(d / dt, 7 + s.chaseT * 12);
         s.x += ((p.x - s.x) / d) * sp * dt;
@@ -104,7 +105,6 @@ export class ShardManager {
         _v.set(s.x, s.y, s.z);
         ctx.sparkles.burst(_v, 34, 3.5, 2.5, 0.9, 0.13, 1, 0.86, 0.5, 0);
         ctx.events.emit('clear', { kind: 'star', x: s.ox, z: s.oz });
-        ctx.events.emit('progress', undefined);
       }
     }
   }

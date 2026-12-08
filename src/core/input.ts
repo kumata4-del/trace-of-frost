@@ -33,25 +33,43 @@ export class Input {
   private pressed = new Set<string>();
   private padPrev: boolean[] = [];
   onFirstGesture: (() => void) | null = null;
+  private readonly onKeyDown: (e: KeyboardEvent) => void;
+  private readonly onKeyUp: (e: KeyboardEvent) => void;
+  private readonly onBlur: () => void;
+  private readonly onPointerDown: (e: PointerEvent) => void;
+  private readonly onContextMenu: (e: MouseEvent) => void;
 
   constructor() {
-    window.addEventListener('keydown', (e) => {
+    this.onKeyDown = (e) => {
       if (GAME_KEYS.has(e.code)) e.preventDefault();
       if (!e.repeat) this.pressed.add(e.code);
       this.keys.add(e.code);
       this.device = 'kb';
       this.onFirstGesture?.();
-    });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
-    window.addEventListener('pointerdown', (e) => {
+    };
+    this.onKeyUp = (e) => { this.keys.delete(e.code); };
+    this.onBlur = () => { this.keys.clear(); };
+    this.onPointerDown = (e) => {
       this.onFirstGesture?.();
       const t = e.target as HTMLElement | null;
       if (e.button === 2 && t?.id === 'gl') this.pressed.add('Mouse2');
-    });
-    window.addEventListener('contextmenu', (e) => {
+    };
+    this.onContextMenu = (e) => {
       if ((e.target as HTMLElement | null)?.id === 'gl') e.preventDefault();
-    });
+    };
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    window.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('contextmenu', this.onContextMenu);
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('contextmenu', this.onContextMenu);
   }
 
   private k(...codes: string[]): boolean {
@@ -89,9 +107,15 @@ export class Input {
       const ax = dz(pad.axes[0] ?? 0);
       const ay = dz(pad.axes[1] ?? 0);
       const dpadX = (b(15) ? 1 : 0) - (b(14) ? 1 : 0);
-      const used =
-        Math.abs(ax) > 0 || Math.abs(ay) > 0 || pad.buttons.some((x) => x.pressed);
-      if (used) this.device = 'pad';
+      const btns = pad.buttons;
+      let anyBtn = false;
+      for (let i = 0; i < btns.length; i++) {
+        if (btns[i].pressed) {
+          anyBtn = true;
+          if (!this.padPrev[i]) anyPressed = true;
+        }
+      }
+      if (Math.abs(ax) > 0 || Math.abs(ay) > 0 || anyBtn) this.device = 'pad';
       steer += ax + dpadX;
       push = Math.max(push, bv(7), -ay, b(12) ? 1 : 0);
       brake = Math.max(brake, bv(6), ay > 0.5 ? ay : 0, b(13) ? 1 : 0);
@@ -103,8 +127,8 @@ export class Input {
       bauer = bauer || b(1);
       flipPressed = flipPressed || edgeOf(3);
       mapPressed = mapPressed || edgeOf(8) || edgeOf(9);
-      if (pad.buttons.some((x, i) => x.pressed && !this.padPrev[i])) anyPressed = true;
-      this.padPrev = pad.buttons.map((x) => x.pressed);
+      this.padPrev.length = btns.length;
+      for (let i = 0; i < btns.length; i++) this.padPrev[i] = btns[i].pressed;
       break;
     }
 

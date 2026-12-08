@@ -5,6 +5,7 @@ import {
 } from 'three';
 import { GOALS, WORLD } from '../core/config';
 import type { Ctx } from '../core/context';
+import { canWeakenSeal } from '../core/gameLogic';
 import { clamp, mulberry32 } from '../core/utils';
 import type { Ice } from '../world/ice';
 import { bake, makeGlow, shadowed, toon } from '../render/materials';
@@ -30,6 +31,8 @@ const BAND_HI = 0.42;
 const JUMP_CLEAR = 0.28;
 const _v = new Vector3();
 const _c = new Color();
+const ORB_ICE_LIGHT_COL = new Color('#ffdca0');
+const ORB_UNSEAL_LIGHT_COL = new Color('#fff1d6');
 
 interface Wave { r: number; active: boolean; resolved: boolean; mesh: Mesh; mat: ShaderMaterial; fade: number }
 
@@ -466,7 +469,6 @@ export class Orb {
     ctx.hud.toast('光の鎖が砕けた — 氷に浮かんだ円に沿って、星のオーブを一周しよう');
     _v.set(WORLD.orb.x, ORB_Y, WORLD.orb.z);
     ctx.sparkles.burst(_v, 70, 6, 4, 1.6, 0.18, 1, 0.9, 0.6, 1);
-    ctx.events.emit('progress', undefined);
   }
 
   /** Circling the orb before the seal weakens: a soft push back out. */
@@ -489,7 +491,7 @@ export class Orb {
   applyLights(ice: Ice): void {
     const { x, z } = WORLD.orb;
     const k = this.sealed ? 0 : clamp((this.unsealT - 1.8) / 2, 0, 1);
-    ice.setLight(1, x, z, 0.55 + k * 0.9, 7 + k * 12, '#ffdca0');
+    ice.setLight(1, x, z, 0.55 + k * 0.9, 7 + k * 12, ORB_ICE_LIGHT_COL);
   }
 
   update(dt: number, ctx: Ctx, onRelease: () => void): void {
@@ -515,9 +517,9 @@ export class Orb {
         this.wisps.splice(i, 1);
         this.arrived++;
         // the three chains crack one after another as the lights come in
-        this.chains.forEach((c, ci) => {
+        for (let ci = 0; ci < this.chains.length; ci++) {
           if (this.arrived >= Math.ceil((TOTAL * (ci + 1)) / this.chains.length)) this.chargeChain(ci, ctx);
-        });
+        }
         if (this.arrived < TOTAL) {
           ctx.audio.chime(783.99, 0.06, 1.2);
           ctx.shake(0.12);
@@ -525,13 +527,15 @@ export class Orb {
       }
     }
     // lines of light on the ice
-    for (const l of this.leys) {
+    for (let i = 0; i < this.leys.length; i++) {
+      const l = this.leys[i];
       l.grow = Math.min(1, l.grow + dt / l.dur);
       l.mat.uniforms.uGrow.value = l.grow;
       l.mat.uniforms.uTime.value = t;
     }
     // charged chains shimmer and tremble
-    for (const c of this.chains) {
+    for (let i = 0; i < this.chains.length; i++) {
+      const c = this.chains[i];
       if (!c.charged || c.released) continue;
       c.chargeT += dt;
       c.mat.emissiveIntensity = 1.5 + Math.sin(t * 9 + c.anchor[0]) * 0.5 + Math.max(0, 1 - c.chargeT) * 2;
@@ -540,13 +544,20 @@ export class Orb {
 
     // the seal weakens once every star shard and every windmill has sent its light
     const pr = ctx.progress;
-    const mills = pr.windmills.filter(Boolean).length;
-    if (this.sealed && !this.weak && this.arrived >= TOTAL && pr.stars >= GOALS.stars && mills >= GOALS.windmills && this.wisps.length === 0) this.weaken(ctx);
+    let mills = 0;
+    for (let i = 0; i < pr.windmills.length; i++) if (pr.windmills[i]) mills++;
+    if (canWeakenSeal({
+      sealed: this.sealed, weak: this.weak, stars: pr.stars, litWindmills: mills, arrived: this.arrived, pendingWisps: this.wisps.length,
+    })) {
+      this.weaken(ctx);
+    }
     const ready = this.ready;
-    if (this.weakT >= 0) {
+    if (this.weakT >= 0 && this.guide.visible) {
       this.weakT += dt;
-      this.guideMat.uniforms.uA.value = this.sealed ? Math.min(1, this.weakT / 1.5) * (0.75 + 0.25 * Math.sin(t * 2.4)) : Math.max(0, this.guideMat.uniforms.uA.value - dt);
+      const gA = this.sealed ? Math.min(1, this.weakT / 1.5) * (0.75 + 0.25 * Math.sin(t * 2.4)) : Math.max(0, (this.guideMat.uniforms.uA.value as number) - dt);
+      this.guideMat.uniforms.uA.value = gA;
       this.guideMat.uniforms.uTime.value = t;
+      if (!this.sealed && gA <= 0) this.guide.visible = false;
       if (this.sealed && Math.random() < dt * 14) {
         const a = Math.random() * Math.PI * 2, r = WORLD.guideR;
         ctx.sparkles.emit(x + Math.cos(a) * r, 0.1, z + Math.sin(a) * r, 0, 0.6 + Math.random(), 0, 1.2, 0.09, 1, 0.88, 0.6, 1, -0.2, 0.2);
@@ -562,18 +573,18 @@ export class Orb {
       this.glow.scale.setScalar(5 + beat * 3);
       this.wellGlow.opacity = 0.35 + 0.15 * Math.sin(t * 1.7) + beat * 0.4;
       this.shell.rotation.y += dt * 0.2;
-      this.swirls.forEach((sw, i) => {
+      for (let i = 0; i < this.swirls.length; i++) {
+        const sw = this.swirls[i];
         sw.position.y = this.orb.position.y;
         sw.rotation.x += dt * (0.35 + i * 0.18);
         sw.rotation.y += dt * (0.25 - i * 0.12);
         (sw.material as MeshBasicMaterial).opacity = (this.weak ? 0.75 : 0.42) + beat * 0.3 + this.repelT * 0.5;
-      });
+      }
       if (Math.random() < dt * 8) {
         const a = Math.random() * Math.PI * 2, r = 1.1 + Math.random() * 0.8;
         ctx.sparkles.emit(x + Math.cos(a) * r, this.orb.position.y + (Math.random() - 0.5) * 1.2, z + Math.sin(a) * r, -Math.sin(a) * 0.8, 0.3, Math.cos(a) * 0.8, 1.2, 0.07, 1, 0.92, 0.7, 1, 0, 0.1);
       }
     } else this.glow.material.opacity = 1;
-    this.floorMat.uniforms.uTime.value = t;
     if (this.sealed) {
       this.pillarMat.uniforms.uA.value = 0.2 + Math.sin(t * 1.3) * 0.05 + beat * 0.35;
       this.pillarMat.uniforms.uTime.value = t;
@@ -584,13 +595,16 @@ export class Orb {
     if (this.sealed) {
       this.spawnT -= dt;
       if (this.spawnT <= 0) {
-        const w = this.waves.find((v) => !v.active);
-        if (w) {
-          w.active = true;
-          w.r = 2.4;
-          w.resolved = false;
-          w.fade = 0;
-          w.mesh.visible = true;
+        for (let i = 0; i < this.waves.length; i++) {
+          const w = this.waves[i];
+          if (!w.active) {
+            w.active = true;
+            w.r = 2.4;
+            w.resolved = false;
+            w.fade = 0;
+            w.mesh.visible = true;
+            break;
+          }
         }
         this.spawnT = WAVE_GAP[0] + Math.random() * (WAVE_GAP[1] - WAVE_GAP[0]);
       }
@@ -606,51 +620,55 @@ export class Orb {
       if (ready) ctx.hud.hint('封印が弱まった — 光の円に沿って星のオーブを一周 (光の刃は Space で跳び越えろ)');
       else ctx.hud.hint(`封印された星のオーブ — 星のかけら ${pr.stars}/${GOALS.stars}・風車 ${mills}/${GOALS.windmills}・光の刃は Space で跳び越えろ`);
     }
-    const rr = this.floorMat.uniforms.uR.value as Vector4;
-    const aa = this.floorMat.uniforms.uA.value as Vector4;
-    this.floorMat.uniforms.uZone.value += ((this.sealed ? 1 : 0) - this.floorMat.uniforms.uZone.value) * dt;
-    this.waves.forEach((w, i) => {
-      if (!w.active) {
-        aa.setComponent(i, 0);
-        return;
-      }
-      w.r += 6.5 * dt;
-      w.fade = Math.min(1, w.fade + dt * 3) * (this.sealed ? 1 : Math.max(0, 1 - dt * 6));
-      const life = clamp((WORLD.waveMax - w.r) / 3, 0, 1);
-      const a = w.fade * life;
-      w.mesh.scale.set(w.r, 1, w.r);
-      w.mat.uniforms.uA.value = a * 0.9;
-      w.mat.uniforms.uTime.value = t;
-      rr.setComponent(i, w.r);
-      aa.setComponent(i, a);
-      if (w.r > WORLD.waveMax || a <= 0.001 && w.r > 5) {
-        w.active = false;
-        w.mesh.visible = false;
-      }
-      // collision with the player
-      // only a sealed orb can strike: the instant the circle closes, the fading blades are harmless
-      if (this.sealed && !w.resolved && a > 0.3 && Math.abs(pd - w.r) < 0.55) {
-        // only clearance under the skates counts: ducking does not help
-        const airborne = p.state === 'air' && p.y > JUMP_CLEAR;
-        w.resolved = true;
-        if (!airborne && p.invuln <= 0) {
-          // a glancing blow: a small shove outward and most of the speed is gone
-          p.knock((p.x - x) / pd, (p.z - z) / pd, 3.6, ctx, 'wave', true);
-          ctx.hud.toast('光の刃に足をすくわれた!  迫ってきたら Space のジャンプで跳び越えよう');
-        } else if (airborne) {
-          ctx.progress.wavesDodged++;
-          p.charge = Math.min(1, p.charge + 0.15);
-          ctx.addResonance(0.5);
-          ctx.hud.trick('光の刃を跳び越えた!', '回避ボーナス', 0.5);
-          // the landing popup replaces the trick text a moment later: keep the bonus readable
-          ctx.hud.toast('光の刃を跳び越えた!  回避ボーナス  共鳴 +0.50・エッジチャージ +15%');
-          ctx.audio.wavePass();
-          ctx.audio.chime(1567.98, 0.06, 0.8);
-          _v.set(p.x, 0.4, p.z);
-          ctx.sparkles.burst(_v, 18, 3, 1.5, 0.6, 0.1, 0.7, 0.92, 1, 0.5);
+    if (this.floor.visible) {
+      this.floorMat.uniforms.uTime.value = t;
+      const rr = this.floorMat.uniforms.uR.value as Vector4;
+      const aa = this.floorMat.uniforms.uA.value as Vector4;
+      const zone = (this.floorMat.uniforms.uZone.value as number) + ((this.sealed ? 1 : 0) - (this.floorMat.uniforms.uZone.value as number)) * dt;
+      this.floorMat.uniforms.uZone.value = zone;
+      let anyWave = false;
+      for (let i = 0; i < this.waves.length; i++) {
+        const w = this.waves[i];
+        if (!w.active) {
+          aa.setComponent(i, 0);
+          continue;
+        }
+        anyWave = true;
+        w.r += 6.5 * dt;
+        w.fade = Math.min(1, w.fade + dt * 3) * (this.sealed ? 1 : Math.max(0, 1 - dt * 6));
+        const life = clamp((WORLD.waveMax - w.r) / 3, 0, 1);
+        const a = w.fade * life;
+        w.mesh.scale.set(w.r, 1, w.r);
+        w.mat.uniforms.uA.value = a * 0.9;
+        w.mat.uniforms.uTime.value = t;
+        rr.setComponent(i, w.r);
+        aa.setComponent(i, a);
+        if (w.r > WORLD.waveMax || (a <= 0.001 && w.r > 5)) {
+          w.active = false;
+          w.mesh.visible = false;
+        }
+        // collision with the player: the instant the circle closes, fading blades are harmless
+        if (this.sealed && !w.resolved && a > 0.3 && Math.abs(pd - w.r) < 0.55) {
+          const airborne = p.state === 'air' && p.y > JUMP_CLEAR;
+          w.resolved = true;
+          if (!airborne && p.invuln <= 0) {
+            p.knock((p.x - x) / (pd || 1), (p.z - z) / (pd || 1), 3.6, ctx, 'wave', true);
+            ctx.hud.toast('光の刃に足をすくわれた!  迫ってきたら Space のジャンプで跳び越えよう');
+          } else if (airborne) {
+            ctx.progress.wavesDodged++;
+            p.charge = Math.min(1, p.charge + 0.15);
+            ctx.addResonance(0.5);
+            ctx.hud.trick('光の刃を跳び越えた!', '回避ボーナス', 0.5);
+            ctx.hud.toast('光の刃を跳び越えた!  回避ボーナス  共鳴 +0.50・エッジチャージ +15%');
+            ctx.audio.wavePass();
+            ctx.audio.chime(1567.98, 0.06, 0.8);
+            _v.set(p.x, 0.4, p.z);
+            ctx.sparkles.burst(_v, 18, 3, 1.5, 0.6, 0.1, 0.7, 0.92, 1, 0.5);
+          }
         }
       }
-    });
+      if (!this.sealed && !anyWave && zone < 0.005) this.floor.visible = false;
+    }
 
     // unseal choreography
     if (this.unsealT >= 0) {
@@ -665,6 +683,7 @@ export class Orb {
       this.circleMat.opacity = u < 7 ? e * pulse : Math.max(0.35, 1 - (u - 7) * 0.3) * pulse;
       if (prev < 1.4 && u >= 1.4) {
         this.shell.visible = false;
+        this.light.color.copy(ORB_UNSEAL_LIGHT_COL);
         _v.set(x, ORB_Y, z);
         ctx.sparkles.burst(_v, 60, 7, 4, 1.4, 0.18, 1, 0.75, 0.4, 3);
         ctx.shavings.burst(_v, 40, 6, 4, 1.2, 0.14, 0.8, 0.9, 1, 9);
@@ -677,26 +696,25 @@ export class Orb {
         ctx.progress.unsealed = true;
         ctx.progress.record.unsealTime = ctx.time;
         ctx.hud.trick('封印が解けた', '霧の壁が吹き飛ぶ — 凍てつく空が目を覚ます');
-        ctx.events.emit('progress', undefined);
         ctx.events.emit('awaken', undefined);
         onRelease();
       }
       if (u >= 1.4) {
         const k = clamp((u - 1.4) / 1.5, 0, 1);
         this.orb.position.y = ORB_Y + k * 1.8 + Math.sin(t * 1.4) * 0.08;
-        this.swirls.forEach((sw, i) => {
+        for (let i = 0; i < this.swirls.length; i++) {
+          const sw = this.swirls[i];
           sw.position.y = this.orb.position.y;
           sw.rotation.x += dt * (0.6 + i * 0.3);
           sw.rotation.y += dt * (0.4 - i * 0.2);
           (sw.material as MeshBasicMaterial).opacity = k * 0.8;
-        });
+        }
         this.wellGlow.opacity = 0.5 + k * 0.5;
         this.orb.scale.setScalar(1 + k * 0.35);
         this.glow.position.y = this.orb.position.y;
         this.glow.scale.setScalar(5 + k * 9 + Math.sin(t * 3) * 0.6);
         this.light.intensity = 4 + k * 70;
         this.light.distance = 30 + k * 30;
-        this.light.color.set('#fff1d6');
         const pk = clamp((u - 2) * 1.5, 0, 1);
         const sc = 0.35 + pk * 0.65;
         this.pillar.scale.set(sc, 1, sc);

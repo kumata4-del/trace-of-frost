@@ -7,7 +7,7 @@ import { mulberry32, segIntersect } from '../core/utils';
 import type { Ice } from '../world/ice';
 import type { RimClear, RimItem } from './rimClear';
 import { bake, PAL, shadowed, toon } from '../render/materials';
-import { makeToonGradient } from '../render/textures';
+import { getToonGradient } from '../render/textures';
 
 interface Arch { x: number; z: number; ax: number; az: number; bx: number; bz: number; nx: number; nz: number; rim: RimItem }
 
@@ -27,7 +27,7 @@ export class Arches {
   private allDone = false;
 
   constructor(ctx: Ctx, private rimClear: RimClear) {
-    const grad = makeToonGradient();
+    const grad = getToonGradient();
     const iceA = new MeshToonMaterial({ color: '#b4e2f3', gradientMap: grad, transparent: true, opacity: 0.88, emissive: new Color('#4f8aa3'), emissiveIntensity: 0.5 });
     const iceB = new MeshToonMaterial({ color: '#86c8e4', gradientMap: grad, transparent: true, opacity: 0.88, emissive: new Color('#3b7390'), emissiveIntensity: 0.5 });
     const iceC = new MeshToonMaterial({ color: '#d6f1fa', gradientMap: grad, transparent: true, opacity: 0.9, emissive: new Color('#6aa6bd'), emissiveIntensity: 0.45 });
@@ -110,11 +110,12 @@ export class Arches {
     }
   }
 
-  update(dt: number, ctx: Ctx): void {
+  update(ctx: Ctx): void {
     const p = ctx.player;
     // once the rim dissolves there is nothing left to slip under or bump into
     if (this.rimClear.started) return;
-    this.list.forEach((a, i) => {
+    for (let i = 0; i < this.list.length; i++) {
+      const a = this.list[i];
       const t = segIntersect(this.px, this.pz, p.x, p.z, a.ax, a.az, a.bx, a.bz);
       if (t >= 0 && p.state === 'air' && p.y > 2.3) {
         // sailed clean over the top: no credit, the arch is meant to be slipped under
@@ -125,8 +126,10 @@ export class Arches {
           ctx.progress.arches[i] = true;
           p.kick(2.5);
           if (first) {
+            let count = 0;
+            for (let k = 0; k < ctx.progress.arches.length; k++) if (ctx.progress.arches[k]) count++;
             ctx.addResonance(0.8);
-            ctx.hud.trick('イナバウアー!', `氷のアーチ ${ctx.progress.arches.filter(Boolean).length}/4 — くぐり抜けた`, 0.8);
+            ctx.hud.trick('イナバウアー!', `氷のアーチ ${count}/4 — くぐり抜けた`, 0.8);
           } else ctx.hud.trick('イナバウアー!', 'くぐり抜けた');
           ctx.audio.chime(1046.5, 0.08, 1.6);
           ctx.audio.chime(1318.5, 0.06, 1.6, 0.07);
@@ -137,7 +140,6 @@ export class Arches {
             ctx.hud.toast('氷のアーチ回廊を制覇した!  エッジチャージ満タン');
             p.charge = 1;
           }
-          ctx.events.emit('progress', undefined);
         } else {
           // bonk: back to the side we came from
           p.x = this.px;
@@ -152,7 +154,7 @@ export class Arches {
       }
       const d = Math.hypot(p.x - a.x, p.z - a.z);
       if (d < 7 && !p.low) ctx.hud.hint('低い氷のアーチ — C 長押しのイナバウアーでくぐれ (共鳴ボーナス)');
-    });
+    }
     this.px = p.x;
     this.pz = p.z;
   }

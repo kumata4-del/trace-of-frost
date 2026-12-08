@@ -6,8 +6,6 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, damp, dampAngle } from '../core/utils';
 import { LAKEBED_Y } from './lakebed';
 
-const LEN = 15;
-
 /** Body along +z (nose at +z), with aBody = 0 at the nose .. 1 at the fluke tips. */
 function whaleGeometry(): BufferGeometry {
   // lathe profile: (radius, y) where y runs nose -> tail
@@ -48,7 +46,11 @@ function whaleGeometry(): BufferGeometry {
   fins.computeVertexNormals();
 
   const b = body.toNonIndexed();
+  body.dispose();
   const merged = mergeGeometries([b, flukes, fins], false)!;
+  b.dispose();
+  flukes.dispose();
+  fins.dispose();
   // aBody: 0 at the nose (+6.6) .. 1 at the tail (-8.6)
   const pos = merged.attributes.position;
   const ab = new Float32Array(pos.count);
@@ -181,9 +183,12 @@ export class Whale {
     this.material.uniforms.uA.value = this.k * (0.85 + 0.15 * Math.sin(time * 0.7));
   }
 
-  /** forward offset point used for the ice light pool */
-  lightPos(): [number, number] {
-    return [this.x + Math.sin(this.yaw) * 1.5, this.z + Math.cos(this.yaw) * 1.5];
+  /** forward offset point used for the ice light pool (zero-allocation getters) */
+  get lightX(): number {
+    return this.x + Math.sin(this.yaw) * 1.5;
+  }
+  get lightZ(): number {
+    return this.z + Math.cos(this.yaw) * 1.5;
   }
 }
 

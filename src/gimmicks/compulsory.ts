@@ -3,7 +3,8 @@ import {
 } from 'three';
 import { GOALS, WORLD } from '../core/config';
 import type { Ctx } from '../core/context';
-import { type P2, pointInPolygon, segIntersect } from '../core/utils';
+import { evaluateLoop, evaluateSealRitual, findSelfIntersection } from '../core/gameLogic';
+import type { P2 } from '../core/utils';
 
 interface Ribbon { mesh: Mesh; mat: ShaderMaterial; t: number; life: number }
 
@@ -65,18 +66,10 @@ export class Compulsory {
     }
     if (Math.hypot(p.x - last.x, p.z - last.z) < SPACING) return;
     const cur = { x: p.x, z: p.z };
-    // test the new segment against older ones (skip the adjacent few)
-    const n = this.pts.length;
-    for (let i = n - 4; i >= 0; i--) {
-      const a = this.pts[i], b = this.pts[i + 1];
-      const t = segIntersect(last.x, last.z, cur.x, cur.z, a.x, a.z, b.x, b.z);
-      if (t >= 0) {
-        const ix = last.x + (cur.x - last.x) * t, iz = last.z + (cur.z - last.z) * t;
-        const loop: P2[] = [{ x: ix, z: iz }, ...this.pts.slice(i + 1), { x: ix, z: iz }];
-        this.evaluate(loop);
-        this.pts = [{ x: ix, z: iz }];
-        break;
-      }
+    const hit = findSelfIntersection(this.pts, cur);
+    if (hit) {
+      this.evaluate(hit.loop);
+      this.pts = [{ x: hit.ix, z: hit.iz }];
     }
     this.pts.push(cur);
     if (this.pts.length > MAX_PTS) this.pts.splice(0, this.pts.length - MAX_PTS);
@@ -84,41 +77,27 @@ export class Compulsory {
 
   private evaluate(loop: P2[]): void {
     const ctx = this.ctx;
-    let area = 0, per = 0, cx = 0, cz = 0;
-    for (let i = 0; i < loop.length - 1; i++) {
-      const a = loop[i], b = loop[i + 1];
-      area += a.x * b.z - b.x * a.z;
-      per += Math.hypot(b.x - a.x, b.z - a.z);
-      cx += a.x;
-      cz += a.z;
-    }
-    area = Math.abs(area) / 2;
-    cx /= loop.length - 1;
-    cz /= loop.length - 1;
-    if (area < 6 || per < 8) return;
-    let rad = 0;
-    for (const q of loop) rad += Math.hypot(q.x - cx, q.z - cz);
-    rad /= loop.length;
-    const circ = Math.min(1, (4 * Math.PI * area) / (per * per));
+    const { x: ox, z: oz } = WORLD.orb;
+    const ev = evaluateLoop(loop, ox, oz);
+    if (!ev) return;
+    const { area, circularity: circ, radius: rad } = ev;
     const pct = Math.round(circ * 100);
-    ctx.events.emit('loop', { pts: loop, area, circularity: circ, cx, cz, radius: rad });
     ctx.progress.loops++;
 
-    const { x: ox, z: oz } = WORLD.orb;
-    const enclosesOrb = pointInPolygon(ox, oz, loop);
-    if (enclosesOrb && this.orbSealed()) {
-      if (!this.orbReady()) {
-        // the seal still holds: the circle is pushed back
-        this.ribbon(loop, '#8fb7c9', 2.2, 0.3);
-        this.orbRepel();
-        ctx.hud.toast(`封印に弾かれた — まだ固い (${this.orbMissing()})`);
-        return;
-      }
-      if (circ >= 0.55 && rad >= 4) {
-        this.ribbon(loop, '#ffd98a', 9, 0.5);
-        ctx.events.emit('unseal', { x: ox, z: oz, radius: rad, loop });
-        return;
-      }
+    const ritual = evaluateSealRitual(this.orbSealed(), this.orbReady(), ev);
+    if (ritual === 'repel') {
+      // the seal still holds: the circle is pushed back
+      this.ribbon(loop, '#8fb7c9', 2.2, 0.3);
+      this.orbRepel();
+      ctx.hud.toast(`封印に弾かれた — まだ固い (${this.orbMissing()})`);
+      return;
+    }
+    if (ritual === 'unseal') {
+      this.ribbon(loop, '#ffd98a', 9, 0.5);
+      ctx.events.emit('unseal', { x: ox, z: oz, radius: rad, loop });
+      return;
+    }
+    if (ritual === 'distorted') {
       this.ribbon(loop, '#8fb7c9', 2, 0.25);
       ctx.hud.toast(`図形が歪んでいる… もっと真円に近く (精度 ${pct}%)`);
       return;
@@ -143,6 +122,7 @@ export class Compulsory {
     let s = 0;
     let total = 0;
     for (let i = 0; i < n - 1; i++) total += Math.hypot(loop[i + 1].x - loop[i].x, loop[i + 1].z - loop[i].z);
+    const invTotal = total > 1e-6 ? 1 / total : 1;
     for (let i = 0; i < n; i++) {
       const a = loop[(i - 1 + n) % n], b = loop[(i + 1) % n];
       let tx = b.x - a.x, tz = b.z - a.z;
@@ -152,7 +132,7 @@ export class Compulsory {
       const nx = -tz, nz = tx;
       if (i > 0) s += Math.hypot(loop[i].x - loop[i - 1].x, loop[i].z - loop[i - 1].z);
       pos.push(loop[i].x + nx * width, 0.04, loop[i].z + nz * width, loop[i].x - nx * width, 0.04, loop[i].z - nz * width);
-      uv.push(s / total, 0, s / total, 1);
+      uv.push(s * invTotal, 0, s * invTotal, 1);
       if (i < n - 1) {
         const k = i * 2;
         idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);

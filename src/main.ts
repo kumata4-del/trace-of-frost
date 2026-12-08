@@ -12,6 +12,7 @@ import { RESONANCE, WORLD } from './core/config';
 import type { Ctx, Progress } from './core/context';
 import { Events } from './core/events';
 import { Input } from './core/input';
+import { sanitizeDt } from './core/physics';
 import { clamp, damp, dampAngle, lerp, smoothstep } from './core/utils';
 import { Arches } from './gimmicks/arches';
 import { Missions } from './gimmicks/missions';
@@ -33,7 +34,7 @@ import { MirrorSystem } from './render/mirror';
 import {
   makeCloudTexture, makeGrainDataURL, makeIceDetailTexture, makeMagicCircleTexture, makeThinIceTexture,
 } from './render/textures';
-import { Hud } from './ui/hud';
+import { Hud, type HudState } from './ui/hud';
 import { Notebook } from './ui/notebook';
 import { areaSDF } from './world/area';
 import { Boundary } from './world/boundary';
@@ -51,6 +52,8 @@ const SUN_RIGHT = new Vector3().crossVectors(new Vector3(0, 1, 0), SUN_DIR).norm
 const SUN_UP = new Vector3().crossVectors(SUN_DIR, SUN_RIGHT).normalize();
 const SHADOW_MAP = 2048;
 const _v = new Vector3();
+const LANTERN_LIGHT_COL = new Color('#ffa34d');
+const WHALE_LIGHT_COL = new Color('#7ff0d8');
 
 // Blue hour: every shadow falls back to the deep dusk blue, the key light is warm.
 const BASE = {
@@ -118,7 +121,11 @@ class Game {
   private shakeAmt = 0;
   private camPitch = 0.8;
   private flashV = 0;
+  private lastFlashV = 0;
   private flashEl: HTMLElement;
+  private hudState!: HudState;
+  private readonly onKeyDown: (e: KeyboardEvent) => void;
+  private readonly onResize: () => void;
   private unsealK = 0;
   private started = false;
   private debug = new URLSearchParams(location.search).has('debug');
@@ -255,7 +262,6 @@ class Game {
       shards,
       progress,
       time: 0,
-      darkness: 0,
       expanded: false,
       shake: (a) => (this.shakeAmt = Math.max(this.shakeAmt, a)),
       flash: (s) => (this.flashV = Math.max(this.flashV, s)),
@@ -305,19 +311,21 @@ class Game {
     this.notebook = new Notebook(document.getElementById('app')!, () => ({
       progress: this.ctx.progress, px: this.player.x, pz: this.player.z, heading: this.player.heading, expanded: this.ctx.expanded,
     }));
+    this.hudState = { quintReady: false, device: this.input.device, progress };
     this.hud.onBook = () => this.toggleBook();
     this.hud.onMute = () => this.toggleMute();
     this.input.onFirstGesture = () => this.start();
-    window.addEventListener('keydown', (e) => {
+    this.onKeyDown = (e) => {
       if (e.code === 'F3') {
         e.preventDefault();
         this.debug = !this.debug;
         this.hud.setFps(this.debug ? '…' : null);
       }
       if (e.code === 'KeyH') this.hud.guideVisible = !this.hud.guideVisible;
-    });
-
-    window.addEventListener('resize', () => this.resize());
+    };
+    this.onResize = () => this.resize();
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('resize', this.onResize);
     this.resize();
     this.timer.connect(document);
     setTimeout(() => document.getElementById('intro')?.classList.add('gone'), 10000);
@@ -351,7 +359,6 @@ class Game {
     while (p.level < lvl) {
       p.level++;
       this.audio.resonanceUp(p.level);
-      this.events.emit('resonance', { total: p.resonance, level: p.level });
       if (p.level === 1) {
         this.audio.setMelody(true);
         this.hud.toast('共鳴 10 — 透明な旋律が重なり、ブレードの軌跡が淡く光りはじめた');
@@ -362,7 +369,6 @@ class Game {
         this.hud.toast('共鳴 30 — 氷全体が歌いはじめた');
       }
     }
-    this.events.emit('progress', undefined);
   }
 
   private resize(): void {
@@ -378,7 +384,7 @@ class Game {
   private frame(): void {
     this.timer.update();
     const rawDt = this.timer.getDelta();
-    const dt = Math.min(rawDt, 1 / 20);
+    const dt = sanitizeDt(rawDt);
     this.input.update();
     const a = this.input.a;
     if (a.anyPressed && !this.started) this.start();
@@ -417,12 +423,12 @@ class Game {
     const p = this.player;
 
     p.update(dt, this.input.a, ctx);
-    this.ramps.update(dt, ctx);
+    this.ramps.update(ctx);
     this.penguins.update(dt, ctx);
     this.windmills.update(dt, ctx);
     this.fogClumps.update(dt, ctx);
     this.thinIce.update(dt, ctx);
-    this.arches.update(dt, ctx);
+    this.arches.update(ctx);
     this.orb.update(dt, ctx, () => this.birds.release(ctx));
     this.compulsory.update(dt);
     this.birds.update(dt, ctx);
@@ -454,9 +460,9 @@ class Game {
     this.snow.update(this.time, this.camTarget.x, this.camTarget.z, this.shavings.material.uniforms.uScale.value);
     ctx.mirror.update();
     this.audio.update(p.speed, p.slip, p.grounded, p.state === 'spin' ? p.spinRate : 0, p.visualYaw, p.brake);
-    this.hud.update(realDt, {
-      quintReady: p.quintReady(ctx), device: this.input.device, progress: ctx.progress,
-    });
+    this.hudState.quintReady = p.quintReady(ctx);
+    this.hudState.device = this.input.device;
+    this.hud.update(realDt, this.hudState);
 
     // skating path record (for the notebook)
     this.pathT += dt;
@@ -472,8 +478,13 @@ class Game {
       this.hud.guideVisible = false;
     }
 
-    this.flashV = Math.max(0, this.flashV - realDt * 0.9);
-    this.flashEl.style.opacity = String(this.flashV);
+    if (this.flashV > 0 || this.lastFlashV > 0) {
+      this.flashV = Math.max(0, this.flashV - realDt * 0.9);
+      if (this.flashV !== this.lastFlashV) {
+        this.lastFlashV = this.flashV;
+        this.flashEl.style.opacity = String(this.flashV);
+      }
+    }
   }
   private guideHidden = false;
 
@@ -483,7 +494,6 @@ class Game {
     const p = this.player;
     if (ctx.progress.unsealed) this.unsealK = Math.min(1, this.unsealK + dt * 0.3);
     const aw = this.awakening.awakeK;
-    ctx.darkness = 0;
 
     this.hemi.color.copy(BASE.hemiSky).lerp(TW.hemiSky, aw);
     this.hemi.groundColor.copy(BASE.hemiGround).lerp(TW.hemiGround, aw);
@@ -521,13 +531,11 @@ class Game {
     this.lantern.position.copy(_v);
     const flick = 1 + Math.sin(this.time * 11) * 0.05 + Math.sin(this.time * 27) * 0.04;
     this.lantern.intensity = 5 * flick;
-    (p.model.lanternGlow as unknown as { material: { opacity: number } }).material.opacity = 0.55 * flick;
-    this.ice.setLight(0, _v.x, _v.z, 0.42 * flick, 3.6, '#ffa34d');
+    p.model.lanternGlow.material.opacity = 0.55 * flick;
+    this.ice.setLight(0, _v.x, _v.z, 0.42 * flick, 3.6, LANTERN_LIGHT_COL);
     this.orb.applyLights(this.ice);
     this.windmills.applyLights(this.ice, this.time);
-    this.ice.setLight(6, 0, 0, 0, 1, '#000000');
-    const [wx, wz] = this.whale.lightPos();
-    this.ice.setLight(7, wx, wz, this.whale.glow * 0.75, 10, '#7ff0d8');
+    this.ice.setLight(6, this.whale.lightX, this.whale.lightZ, this.whale.glow * 0.75, 10, WHALE_LIGHT_COL);
   }
 
   private updateCamera(dt: number): void {
@@ -594,6 +602,39 @@ class Game {
     r.render(this.lakebed.scene, this.camera); // layer 1: lake bed (+ ice whale)
     r.clearDepth();
     r.render(this.scene, this.camera); // layers 2-6: sky, reflections, ice, world
+  }
+
+  /** Cleanly tear down listeners, animation loop, audio and GPU resources. */
+  dispose(): void {
+    this.renderer.setAnimationLoop(null);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('resize', this.onResize);
+    this.input.dispose();
+    this.audio.dispose();
+    this.ice.dispose();
+    const disposedGeo = new Set<unknown>();
+    const disposedMat = new Set<unknown>();
+    const cleanup = (root: Scene) => {
+      root.traverse((o) => {
+        const mesh = o as { geometry?: { dispose(): void }; material?: { dispose(): void } | { dispose(): void }[] };
+        if (mesh.geometry && !disposedGeo.has(mesh.geometry)) {
+          disposedGeo.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+        if (mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            if (!disposedMat.has(m)) {
+              disposedMat.add(m);
+              m.dispose();
+            }
+          }
+        }
+      });
+    };
+    cleanup(this.lakebed.scene);
+    cleanup(this.scene);
+    this.renderer.dispose();
   }
 }
 

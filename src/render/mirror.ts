@@ -56,7 +56,23 @@ export class MirrorSystem {
     }
   }
 
+  /** Stop syncing and hide a mirrored source once it has permanently dissolved. */
+  detach(src: Object3D): void {
+    for (let i = this.pairs.length - 1; i >= 0; i--) {
+      const p = this.pairs[i];
+      if (p.src[0] === src) {
+        p.dst[0].visible = false;
+        this.root.remove(p.dst[0]);
+        this.pairs.splice(i, 1);
+        return;
+      }
+    }
+  }
+
   update(): void {
-    for (const p of this.pairs) if (p.dynamic) this.sync(p);
+    for (let i = 0; i < this.pairs.length; i++) {
+      const p = this.pairs[i];
+      if (p.dynamic) this.sync(p);
+    }
   }
 }

@@ -21,6 +21,7 @@ export class ParticleSystem {
   private drag: Float32Array;
   private baseAlpha: Float32Array;
   private head = 0;
+  private active = false;
   private geo: BufferGeometry;
   readonly material: ShaderMaterial;
 
@@ -101,6 +102,7 @@ export class ParticleSystem {
     this.baseAlpha[i] = a;
     this.grav[i] = gravity;
     this.drag[i] = drag;
+    this.active = true;
   }
 
   burst(at: Vector3, n: number, speed: number, up: number, life: number, size: number, r: number, g: number, b: number, gravity = 9.8): void {
@@ -117,16 +119,27 @@ export class ParticleSystem {
   }
 
   update(dt: number): void {
+    if (!this.active) return;
     const { pos, vel, life, col, size } = this;
+    let stillAlive = false;
+    let changed = false;
     for (let i = 0; i < this.max; i++) {
       if (life[i] <= 0) {
         if (size[i] !== 0) {
           size[i] = 0;
           col[i * 4 + 3] = 0;
+          changed = true;
         }
         continue;
       }
+      changed = true;
       life[i] -= dt;
+      if (life[i] <= 0) {
+        size[i] = 0;
+        col[i * 4 + 3] = 0;
+        continue;
+      }
+      stillAlive = true;
       const k = Math.exp(-this.drag[i] * dt);
       vel[i * 3] *= k;
       vel[i * 3 + 2] *= k;
@@ -140,13 +153,16 @@ export class ParticleSystem {
         vel[i * 3] *= 0.5;
         vel[i * 3 + 2] *= 0.5;
       }
-      const t = Math.max(life[i] / this.maxLife[i], 0);
+      const t = life[i] / this.maxLife[i];
       col[i * 4 + 3] = this.baseAlpha[i] * Math.min(1, t * 2.5);
       size[i] = this.baseSize[i] * (0.4 + 0.6 * t);
     }
-    (this.geo.attributes.position as BufferAttribute).needsUpdate = true;
-    (this.geo.attributes.aColor as BufferAttribute).needsUpdate = true;
-    (this.geo.attributes.aSize as BufferAttribute).needsUpdate = true;
+    this.active = stillAlive;
+    if (changed) {
+      (this.geo.attributes.position as BufferAttribute).needsUpdate = true;
+      (this.geo.attributes.aColor as BufferAttribute).needsUpdate = true;
+      (this.geo.attributes.aSize as BufferAttribute).needsUpdate = true;
+    }
   }
 }
 

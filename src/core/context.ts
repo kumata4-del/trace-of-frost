@@ -60,9 +60,7 @@ export interface Ctx {
   shards: ShardManager;
   progress: Progress;
   time: number;
-  /** 0 = bright, 1 = fully dark (computed each frame). */
-  darkness: number;
-  /** the outer corridors are open (set during the climax). */
+  /** the outer lake is open (set during the climax). */
   expanded: boolean;
   shake(amount: number): void;
   flash(strength: number): void;

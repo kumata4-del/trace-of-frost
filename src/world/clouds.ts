@@ -18,6 +18,7 @@ export class CloudSet {
   readonly mesh: InstancedMesh;
   readonly opacity: InstancedBufferAttribute;
   readonly rot: InstancedBufferAttribute;
+  readonly spin: InstancedBufferAttribute;
   readonly material: ShaderMaterial;
 
   constructor(tex: Texture, count: number, opts: { fogMix: number; lit: string; shade: string; renderOrder: number }) {
@@ -25,8 +26,10 @@ export class CloudSet {
     this.opacity = new InstancedBufferAttribute(new Float32Array(count).fill(1), 1);
     this.opacity.setUsage(DynamicDrawUsage);
     this.rot = new InstancedBufferAttribute(new Float32Array(count), 1);
+    this.spin = new InstancedBufferAttribute(new Float32Array(count), 1);
     geo.setAttribute('aOpacity', this.opacity);
     geo.setAttribute('aRot', this.rot);
+    geo.setAttribute('aSpin', this.spin);
     const uniforms = UniformsUtils.merge([
       UniformsLib.fog,
       {
@@ -36,6 +39,7 @@ export class CloudSet {
         uFogMix: { value: opts.fogMix },
         uOpacity: { value: 1 },
         uDark: { value: 0 },
+        uTime: { value: 0 },
       },
     ]);
     uniforms.map.value = tex;
@@ -47,6 +51,8 @@ export class CloudSet {
       vertexShader: /* glsl */ `
         attribute float aOpacity;
         attribute float aRot;
+        attribute float aSpin;
+        uniform float uTime;
         varying vec2 vUv;
         varying float vOpacity;
         varying float vShade;
@@ -55,7 +61,8 @@ export class CloudSet {
           vec3 center = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
           float s = length(instanceMatrix[0].xyz);
           vec4 mvPosition = viewMatrix * vec4(center, 1.0);
-          float c = cos(aRot), sn = sin(aRot);
+          float ang = aRot + uTime * aSpin;
+          float c = cos(ang), sn = sin(ang);
           vec2 q = mat2(c, sn, -sn, c) * position.xy;
           mvPosition.xy += q * s;
           gl_Position = projectionMatrix * mvPosition;
@@ -113,12 +120,14 @@ export class CloudSet {
 export class CloudWall {
   readonly set: CloudSet;
   private base: { a: number; r: number; y: number; s: number; o: number; rot: number; push: number }[] = [];
+  private lastK = -1;
 
   constructor(tex: Texture) {
     const n = 170;
     this.set = new CloudSet(tex, n, { fogMix: 0.55, lit: '#f6f8fa', shade: '#c9d3dc', renderOrder: 20 });
     const rnd = mulberry32(77);
     for (let i = 0; i < n; i++) {
+      const push = 0.7 + rnd() * 0.6;
       this.base.push({
         a: (i / n) * TAU + rnd() * 0.05,
         r: WORLD.lakeRadius + 5 + rnd() * 18,
@@ -126,9 +135,11 @@ export class CloudWall {
         s: 16 + rnd() * 18,
         o: 0.7 + rnd() * 0.3,
         rot: rnd() * TAU,
-        push: 0.7 + rnd() * 0.6,
+        push,
       });
+      this.set.spin.setX(i, 0.01 * push);
     }
+    this.set.spin.needsUpdate = true;
     this.layout(0, 0);
   }
 
@@ -139,16 +150,20 @@ export class CloudWall {
     return this.set.material;
   }
 
-  /** k: 0 = closed ring around the lake, 1 = blown out past the corridors. */
+  /** k: 0 = closed ring around the lake, 1 = blown out past the outer wall. */
   layout(k: number, time: number): void {
+    this.set.material.uniforms.uTime.value = time;
+    if (Math.abs(k - this.lastK) < 1e-5) return;
+    this.lastK = k;
     const e = k * k * (3 - 2 * k);
-    this.base.forEach((b, i) => {
+    for (let i = 0; i < this.base.length; i++) {
+      const b = this.base[i];
       const r = b.r + e * (62 * b.push);
       const swirl = b.a + e * 0.35 * b.push;
       const y = b.y + e * 6 * b.push;
       const op = b.o * (1 - e * 0.55);
-      this.set.set(i, Math.cos(swirl) * r, y, Math.sin(swirl) * r, b.s * (1 + e * 0.6), op, b.rot + time * 0.01 * b.push);
-    });
+      this.set.set(i, Math.cos(swirl) * r, y, Math.sin(swirl) * r, b.s * (1 + e * 0.6), op, b.rot);
+    }
     this.set.commit();
   }
 }

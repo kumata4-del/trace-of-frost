@@ -6,7 +6,9 @@ import { WORLD } from '../core/config';
 import { PAL } from '../render/materials';
 
 export const MAX_SHADOWS = 28;
-export const MAX_ICE_LIGHTS = 8;
+export const MAX_ICE_LIGHTS = 7;
+/** Fade passes until 8-bit alpha (1 - 0.022)^n < 1/255, after which GPU uploads stop completely. */
+const FADE_STEPS_MAX = 260;
 
 /**
  * Off-screen canvas holding blade scratches. It covers a window that follows
@@ -21,8 +23,10 @@ export class TrailCanvas {
   readonly cx: number[] = [0, 0];
   private g: CanvasRenderingContext2D;
   private tmp: HTMLCanvasElement;
+  private tg: CanvasRenderingContext2D;
   private dirty = true;
   private fadeT = 0;
+  private fadeSteps = 0;
 
   constructor() {
     this.canvas = document.createElement('canvas');
@@ -32,6 +36,7 @@ export class TrailCanvas {
     this.g.lineJoin = 'round';
     this.tmp = document.createElement('canvas');
     this.tmp.width = this.tmp.height = this.size;
+    this.tg = this.tmp.getContext('2d')!;
     this.texture = new CanvasTexture(this.canvas);
     this.texture.flipY = false;
     this.texture.colorSpace = NoColorSpace;
@@ -39,68 +44,82 @@ export class TrailCanvas {
     this.texture.minFilter = LinearFilter;
   }
 
-  private toPx(x: number, z: number): [number, number] {
-    return [
-      (x - this.cx[0]) * this.ppu + this.size / 2,
-      (z - this.cx[1]) * this.ppu + this.size / 2,
-    ];
-  }
-
   /** Keep the window centred near the player. */
   follow(x: number, z: number): void {
     const dx = x - this.cx[0], dz = z - this.cx[1];
     if (Math.abs(dx) < 8 && Math.abs(dz) < 8) return;
     const px = Math.round(dx * this.ppu), pz = Math.round(dz * this.ppu);
-    const t = this.tmp.getContext('2d')!;
-    t.clearRect(0, 0, this.size, this.size);
-    t.drawImage(this.canvas, 0, 0);
-    this.g.clearRect(0, 0, this.size, this.size);
-    this.g.drawImage(this.tmp, -px, -pz);
+    if (this.fadeSteps > 0) {
+      this.tg.clearRect(0, 0, this.size, this.size);
+      this.tg.drawImage(this.canvas, 0, 0);
+      this.g.clearRect(0, 0, this.size, this.size);
+      this.g.drawImage(this.tmp, -px, -pz);
+      this.dirty = true;
+    }
     this.cx[0] += px / this.ppu;
     this.cx[1] += pz / this.ppu;
-    this.dirty = true;
   }
 
-  segment(ax: number, az: number, bx: number, bz: number, widthPx: number, alpha: number): void {
-    const [x0, y0] = this.toPx(ax, az);
-    const [x1, y1] = this.toPx(bx, bz);
+  /** Draw both blade lines in one batched canvas stroke with zero allocations. */
+  segmentPair(
+    ax0: number, az0: number, bx0: number, bz0: number,
+    ax1: number, az1: number, bx1: number, bz1: number,
+    widthPx: number, alpha: number,
+  ): void {
+    const cx0 = this.cx[0], cz0 = this.cx[1], ppu = this.ppu, half = this.size * 0.5;
     const g = this.g;
     g.strokeStyle = `rgba(255,255,255,${alpha})`;
     g.lineWidth = widthPx;
     g.beginPath();
-    g.moveTo(x0, y0);
-    g.lineTo(x1, y1);
+    g.moveTo((ax0 - cx0) * ppu + half, (az0 - cz0) * ppu + half);
+    g.lineTo((bx0 - cx0) * ppu + half, (bz0 - cz0) * ppu + half);
+    g.moveTo((ax1 - cx0) * ppu + half, (az1 - cz0) * ppu + half);
+    g.lineTo((bx1 - cx0) * ppu + half, (bz1 - cz0) * ppu + half);
     g.stroke();
+    this.fadeSteps = FADE_STEPS_MAX;
     this.dirty = true;
   }
 
   /** Soft, wide snowy scrape (hockey stop). */
   scrape(x: number, z: number, radius: number, alpha: number): void {
-    const [px, py] = this.toPx(x, z);
+    const px = (x - this.cx[0]) * this.ppu + this.size * 0.5;
+    const py = (z - this.cx[1]) * this.ppu + this.size * 0.5;
     const r = radius * this.ppu;
     const grd = this.g.createRadialGradient(px, py, 0, px, py, r);
     grd.addColorStop(0, `rgba(255,255,255,${alpha})`);
     grd.addColorStop(1, 'rgba(255,255,255,0)');
     this.g.fillStyle = grd;
     this.g.fillRect(px - r, py - r, r * 2, r * 2);
+    this.fadeSteps = FADE_STEPS_MAX;
     this.dirty = true;
   }
 
   update(dt: number): void {
-    this.fadeT += dt;
-    if (this.fadeT > 0.3) {
-      this.fadeT = 0;
-      const g = this.g;
-      g.globalCompositeOperation = 'destination-out';
-      g.fillStyle = 'rgba(0,0,0,0.022)';
-      g.fillRect(0, 0, this.size, this.size);
-      g.globalCompositeOperation = 'source-over';
-      this.dirty = true;
+    if (this.fadeSteps > 0) {
+      this.fadeT += dt;
+      if (this.fadeT > 0.3) {
+        this.fadeT = 0;
+        this.fadeSteps--;
+        const g = this.g;
+        if (this.fadeSteps <= 0) {
+          g.clearRect(0, 0, this.size, this.size);
+        } else {
+          g.globalCompositeOperation = 'destination-out';
+          g.fillStyle = 'rgba(0,0,0,0.022)';
+          g.fillRect(0, 0, this.size, this.size);
+          g.globalCompositeOperation = 'source-over';
+        }
+        this.dirty = true;
+      }
     }
     if (this.dirty) {
       this.texture.needsUpdate = true;
       this.dirty = false;
     }
+  }
+
+  dispose(): void {
+    this.texture.dispose();
   }
 }
 
@@ -131,8 +150,6 @@ export class Ice {
         uSunDir: { value: new Vector3(-0.5, 0.45, 0.6).normalize() },
         uSunColor: { value: new Color('#fff0d8') },
         uTime: { value: 0 },
-        uDarkGlobal: { value: 0 },
-        uDarkZone: { value: new Vector4(WORLD.darkZone.x, WORLD.darkZone.z, WORLD.darkZone.r, 0) },
         uShadows: { value: [] },
         uShadowCount: { value: 0 },
         uLights: { value: [] },
@@ -174,9 +191,8 @@ export class Ice {
         uniform sampler2D uTrail;
         uniform vec4 uTrailRect;
         uniform vec3 uIceColor, uDeepColor, uSkyColor, uSunDir, uSunColor;
-        uniform float uTime, uDarkGlobal, uTrailGlow, uAwake, uClarity, uAurora;
+        uniform float uTime, uTrailGlow, uAwake, uClarity, uAurora;
         uniform vec3 uTrailTint;
-        uniform vec4 uDarkZone;
         uniform vec4 uShadows[MAX_SHADOWS];
         uniform int uShadowCount;
         uniform vec4 uLights[MAX_LIGHTS];
@@ -224,8 +240,9 @@ export class Ice {
           col += vec3(0.8, 0.93, 1.0) * (b1 * 0.11 + b2 * 0.07 + b3 * 0.04);
           // sky reflection: cool dusk overhead, warm afterglow toward the low sun;
           // after awakening the aurora curtains shimmer in it
+          vec2 L2 = normalize(uSunDir.xz);
           vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
-          float sunward = pow(max(dot(normalize(R.xz + 1e-4), normalize(uSunDir.xz)), 0.0), 3.0);
+          float sunward = pow(max(dot(normalize(R.xz + 1e-4), L2), 0.0), 3.0);
           float bands = smoothstep(0.3, 0.75, vnoise(vec2(p.x * 0.035 + uTime * 0.03, p.y * 0.09)));
           vec3 sky = mix(uSkyColor, uSunColor * 0.85, sunward * 0.55 * (1.0 - uAurora * 0.6));
           sky = mix(sky, auroraCol(p * 0.5, uTime) * 0.85 + uSkyColor * 0.35, uAurora * (0.3 + 0.7 * bands));
@@ -251,7 +268,6 @@ export class Ice {
           float alpha = mix(0.46, 0.96, fres) * (1.0 - 0.2 * uClarity) + trail * 0.5 + (b1 + b2) * 0.04;
 
           // contact shadows: soft ellipses leaning away from the key light
-          vec2 L2 = normalize(uSunDir.xz);
           float sh = 0.0;
           for (int i = 0; i < MAX_SHADOWS; i++) {
             if (i >= uShadowCount) break;
@@ -265,13 +281,7 @@ export class Ice {
           col *= 1.0 - sh * 0.62;
           alpha += sh * 0.25;
 
-          // darkness (grove zone + global)
-          float dz = uDarkZone.w * (1.0 - smoothstep(uDarkZone.z * 0.5, uDarkZone.z, length(p - uDarkZone.xy)));
-          float dark = clamp(max(dz, uDarkGlobal), 0.0, 1.0);
-          col *= mix(1.0, 0.3, dark);
-          col = mix(col, col * vec3(0.7, 0.82, 1.15), dark * 0.6);
-
-          // warm/cool light pools (lantern, orb, windmill lamps)
+          // warm/cool light pools (lantern, orb, windmill lamps, ice whale)
           for (int i = 0; i < MAX_LIGHTS; i++) {
             vec4 L = uLights[i];
             if (L.z <= 0.0) continue;
@@ -304,7 +314,8 @@ export class Ice {
   }
   setLight(i: number, x: number, z: number, intensity: number, radius: number, color: Color | string): void {
     this.lights[i].set(x, z, intensity, radius);
-    this.lightColors[i].set(color);
+    if (typeof color === 'string') this.lightColors[i].set(color);
+    else this.lightColors[i].copy(color);
   }
 
   update(dt: number, time: number, playerX: number, playerZ: number): void {
@@ -314,5 +325,11 @@ export class Ice {
     u.uTime.value = time;
     u.uShadowCount.value = this.shadowCount;
     (u.uTrailRect.value as Vector4).set(this.trail.cx[0], this.trail.cx[1], this.trail.worldSize, 0);
+  }
+
+  dispose(): void {
+    this.trail.dispose();
+    this.mesh.geometry.dispose();
+    this.material.dispose();
   }
 }

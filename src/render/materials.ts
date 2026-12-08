@@ -3,55 +3,39 @@ import {
   MeshLambertMaterial, MeshToonMaterial, Object3D, Plane, Sprite, SpriteMaterial, Texture, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { getGlowTexture, makeBrushTexture, makeToonGradient } from './textures';
+import { getGlowTexture, getToonGradient, makeBrushTexture } from './textures';
 
-/** Group-of-Seven inspired palette. */
+/** Shared colour palette (single source of truth). */
 export const PAL = {
   dusk: new Color('#1b2d45'), // the deep blue every shadow falls back to
   fog: new Color('#48648a'), // blue-hour mist
-  fogDark: new Color('#16243a'),
   sky: new Color('#7f9dc6'), // dusk sky mirrored in the ice
   warm: new Color('#ffb070'), // low sun, lamps, the orb
   aurora: new Color('#7ff0c8'),
   ice: new Color('#5f9fb0'),
-  iceDeep: new Color('#153647'), // deep teal lake bed (mood board)
-  coat: '#382c4c', // deep plum navy (character sheet #3B2C52, lit)
-  coatDark: '#271d3a',
+  iceDeep: new Color('#153647'), // deep teal lake bed
+  coat: '#382c4c',
   gold: '#d4a853',
-  scarf: '#e6a942', // saffron yellow
   scarfDark: '#b77d22',
-  beret: '#efece4', // ivory cable knit
-  white: '#f3f1ea',
   skin: '#f1c9a8',
   hair: '#6b4128',
   tights: '#3b3f4a',
   boot: '#fbfaf6',
   blade: '#d7dee6',
   brass: '#b88a3e',
-  brassDark: '#7a5a28',
   pine: '#1f3b33',
   pine2: '#2b4a3a',
-  rock: '#7d776f', // weathered grey granite
-  ochre: '#9c7650', // warm brown rock
-  rust: '#6f5644', // dark umber
   snow: '#e6edf2',
-  wood: '#6b4a32',
   woodDark: '#4a3224',
-  iron: '#2e2b33',
-  goose: '#6f6150',
-  gooseBelly: '#b9ab96',
-  black: '#1b1b1f',
 };
 
-let toonGrad: Texture | null = null;
 const toonCache = new Map<string, MeshToonMaterial>();
 
 export function toon(color: ColorRepresentation, opts: { emissive?: ColorRepresentation; emissiveIntensity?: number; paint?: number } = {}): MeshToonMaterial {
   const key = `${new Color(color).getHexString()}|${opts.emissive ?? ''}|${opts.emissiveIntensity ?? ''}|${opts.paint ?? 0}`;
   const hit = toonCache.get(key);
   if (hit) return hit;
-  toonGrad ??= makeToonGradient();
-  const m = new MeshToonMaterial({ color, gradientMap: toonGrad });
+  const m = new MeshToonMaterial({ color, gradientMap: getToonGradient() });
   if (opts.emissive !== undefined) {
     m.emissive = new Color(opts.emissive);
     m.emissiveIntensity = opts.emissiveIntensity ?? 1;
@@ -165,10 +149,6 @@ export function shadowed<T extends Object3D>(root: T, cast = true, receive = tru
   return root;
 }
 
-export function flatLambert(color: ColorRepresentation): MeshLambertMaterial {
-  return new MeshLambertMaterial({ color, flatShading: true });
-}
-
 const mirrorCache = new WeakMap<Material, Material>();
 /** Reflections live strictly below the ice: clip anything that would poke above y = 0. */
 const MIRROR_CLIP = new Plane(new Vector3(0, -1, 0), 0);
@@ -261,6 +241,7 @@ export function bake(root: Group): Group {
   out.scale.copy(root.scale);
   for (const [mat, geos] of byMat) {
     const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
     if (merged) out.add(new Mesh(merged, mat));
   }
   for (const k of keep) {

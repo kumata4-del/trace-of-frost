@@ -17,8 +17,8 @@ function tiled(size: number, draw: (ox: number, oy: number) => void): void {
 }
 
 /**
- * Ice detail atlas (data texture, not colour):
- *  R = crack network, G = trapped air bubbles, B = wind-blown frost noise.
+ * Ice bubble atlas (data texture, not colour):
+ *  G = sparse trapped air bubbles (pristine ice — no pre-drawn scratches or cracks).
  */
 export function makeIceDetailTexture(size = 512): Texture {
   const [c, g] = canvas(size);
@@ -27,66 +27,17 @@ export function makeIceDetailTexture(size = 512): Texture {
   g.globalCompositeOperation = 'lighter';
   const rnd = mulberry32(7);
 
-  // frost (blue channel) — low frequency fbm computed at low res, made tileable
-  // by blending 4 periodic copies, then upscaled.
-  const fs = 128;
-  const [fc, fg] = canvas(fs);
-  const img = fg.createImageData(fs, fs);
-  const period = 8;
-  for (let y = 0; y < fs; y++) {
-    for (let x = 0; x < fs; x++) {
-      const u = (x / fs) * period, v = (y / fs) * period;
-      const a = fbm(u, v, 4), b = fbm(u - period, v, 4), cc = fbm(u, v - period, 4), d = fbm(u - period, v - period, 4);
-      const fx = x / fs, fy = y / fs;
-      const n = a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + cc * (1 - fx) * fy + d * fx * fy;
-      const i = (y * fs + x) * 4;
-      img.data[i + 2] = Math.min(255, Math.max(0, (n - 0.25) * 2.2 * 255));
-      img.data[i + 3] = 255;
-    }
-  }
-  fg.putImageData(img, 0, 0);
-  g.imageSmoothingEnabled = true;
-  g.drawImage(fc, 0, 0, size, size);
-
-  // cracks (red channel) — branching random walks
-  g.lineCap = 'round';
-  const crack = (x: number, y: number, ang: number, len: number, w: number, depth: number) => {
-    let px = x, py = y;
-    const steps = Math.floor(len / 6);
-    const pts: [number, number][] = [[px, py]];
-    for (let i = 0; i < steps; i++) {
-      // long, nearly straight fracture planes with slight kinks
-      ang += (rnd() - 0.5) * (rnd() < 0.15 ? 0.6 : 0.12);
-      px += Math.cos(ang) * 6;
-      py += Math.sin(ang) * 6;
-      pts.push([px, py]);
-      if (depth < 2 && rnd() < 0.06) crack(px, py, ang + (rnd() < 0.5 ? 1 : -1) * (0.5 + rnd() * 0.9), len * 0.55, w * 0.7, depth + 1);
-    }
-    const alpha = 0.45 + 0.5 * (1 - depth / 3);
-    tiled(size, (ox, oy) => {
-      // soft halo (the fracture plane seen through the ice) + crisp core
-      g.strokeStyle = `rgba(255,0,0,${alpha * 0.28})`;
-      g.lineWidth = w * 3.2;
-      g.beginPath();
-      g.moveTo(pts[0][0] + ox, pts[0][1] + oy);
-      for (const p of pts) g.lineTo(p[0] + ox, p[1] + oy);
-      g.stroke();
-      g.strokeStyle = `rgba(255,0,0,${alpha})`;
-      g.lineWidth = w * 0.8;
-      g.stroke();
-    });
-  };
-  for (let i = 0; i < 10; i++) crack(rnd() * size, rnd() * size, rnd() * TAU, 160 + rnd() * 280, 1.3 + rnd() * 1.2, 0);
-
   // bubbles (green channel): small and sparse — the ice starts pristine
   for (let i = 0; i < 260; i++) {
     const x = rnd() * size, y = rnd() * size;
     const r = rnd() < 0.88 ? 0.5 + rnd() * 1.2 : 1.8 + rnd() * 1.6;
     const a = 0.3 + rnd() * 0.6;
+    const aspect = 0.7 + rnd() * 0.3;
+    const rot = rnd() * TAU;
     tiled(size, (ox, oy) => {
       g.fillStyle = `rgba(0,255,0,${a * 0.45})`;
       g.beginPath();
-      g.ellipse(x + ox, y + oy, r, r * (0.7 + rnd() * 0.3), rnd() * TAU, 0, TAU);
+      g.ellipse(x + ox, y + oy, r, r * aspect, rot, 0, TAU);
       g.fill();
       g.strokeStyle = `rgba(0,255,0,${a})`;
       g.lineWidth = 0.6;
@@ -286,13 +237,16 @@ export function makeThinIceTexture(size = 512): Texture {
   return t;
 }
 
-export function makeToonGradient(): Texture {
+let toonGradTex: Texture | null = null;
+export function getToonGradient(): Texture {
+  if (toonGradTex) return toonGradTex;
   const data = new Uint8Array([70, 140, 205, 255]);
   const t = new DataTexture(data, 4, 1, RedFormat);
   t.minFilter = NearestFilter;
   t.magFilter = NearestFilter;
   t.generateMipmaps = false;
   t.needsUpdate = true;
+  toonGradTex = t;
   return t;
 }
 

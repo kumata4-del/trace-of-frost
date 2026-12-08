@@ -2,7 +2,7 @@ import { BoxGeometry, Color, Group, Mesh, MeshToonMaterial } from 'three';
 import { OUTER } from '../core/config';
 import type { Ctx } from '../core/context';
 import { bake, makeGlow, PAL, shadowed, toon } from '../render/materials';
-import { makeToonGradient } from '../render/textures';
+import { getToonGradient } from '../render/textures';
 import type { Ice } from '../world/ice';
 
 const L = 5.5;
@@ -16,7 +16,7 @@ export class Ramps {
   private list: Ramp[] = [];
 
   constructor(ctx: Ctx) {
-    const iceM = new MeshToonMaterial({ color: '#bfe3f0', gradientMap: makeToonGradient(), transparent: true, opacity: 0.9, emissive: new Color('#4c7c90'), emissiveIntensity: 0.4 });
+    const iceM = new MeshToonMaterial({ color: '#bfe3f0', gradientMap: getToonGradient(), transparent: true, opacity: 0.9, emissive: new Color('#4c7c90'), emissiveIntensity: 0.4 });
     const snow = toon(PAL.snow);
     const lip = toon('#ffe7b0', { emissive: '#ffb84d', emissiveIntensity: 1.2 });
     for (const a of OUTER.ramps) {
@@ -56,7 +56,7 @@ export class Ramps {
     }
   }
 
-  update(_dt: number, ctx: Ctx): void {
+  update(ctx: Ctx): void {
     if (!ctx.expanded) return;
     const p = ctx.player;
     for (const r of this.list) {

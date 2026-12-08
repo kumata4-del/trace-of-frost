@@ -60,6 +60,7 @@ export class Birds {
   private flapAttr: InstancedBufferAttribute;
   private time = { value: 0 };
   private flutterCd = 0;
+  private allGone = false;
 
   constructor(ctx: Ctx, count = 44) {
     const geo = birdGeometry();
@@ -111,11 +112,14 @@ export class Birds {
   }
 
   update(dt: number, ctx: Ctx): void {
+    if (this.allGone) return;
     this.time.value = ctx.time;
     this.flutterCd -= dt;
     const p = ctx.player;
     const ox = WORLD.orb.x, oz = WORLD.orb.z;
-    this.list.forEach((b, i) => {
+    let anyActive = false;
+    for (let i = 0; i < this.list.length; i++) {
+      const b = this.list[i];
       b.t += dt;
       switch (b.state) {
         case 'rest': {
@@ -153,6 +157,7 @@ export class Birds {
           b.y = 0.04 + Math.sin(k * Math.PI) * 1.6;
           b.flap = 1;
           b.pitch = 0;
+          b.yaw = Math.atan2(b.tx - b.hx, b.tz - b.hz);
           if (k >= 1) {
             b.state = 'rest';
             b.t = Math.random() * 3;
@@ -185,9 +190,7 @@ export class Birds {
         case 'gone':
           break;
       }
-      if (b.state === 'hop' || b.state === 'flee') {
-        if (b.state === 'hop') b.yaw = Math.atan2(b.tx - b.hx, b.tz - b.hz);
-      }
+      if (b.state !== 'gone') anyActive = true;
       const sc = b.state === 'gone' ? 0 : 1.6;
       _e.set(b.pitch, b.yaw, 0);
       _q.setFromEuler(_e);
@@ -196,8 +199,12 @@ export class Birds {
       _m.compose(_p, _q, _s);
       this.mesh.setMatrixAt(i, _m);
       this.flapAttr.setX(i, b.flap);
-    });
+    }
     this.mesh.instanceMatrix.needsUpdate = true;
     this.flapAttr.needsUpdate = true;
+    if (!anyActive) {
+      this.allGone = true;
+      this.mesh.visible = false;
+    }
   }
 }

@@ -33,6 +33,7 @@ export class Awakening {
   private ring: Mesh;
   private ringMat: ShaderMaterial;
   private fired = new Set<string>();
+  private readonly _fog = { near: WORLD.fogNear, far: WORLD.fogFar, wallR: WORLD.lakeRadius, wallK: 0.97 };
 
   constructor(private ctx: Ctx, private clouds: CloudWall, private aurora: Aurora, private whale: Whale) {
     this.ringMat = new ShaderMaterial({
@@ -128,20 +129,18 @@ export class Awakening {
       ctx.progress.awakened = true;
       ctx.progress.record.awakenScore = ctx.progress.resonance;
       ctx.hud.trick('覚醒', '光の追い風が吹く — 5回転クイント解禁');
-      ctx.events.emit('progress', undefined);
     });
     this.once('whaleNote', 8.4, () => ctx.hud.toast('氷下の精霊鯨が目を覚ました — 湖底を巨きな影が渡っていく'));
     this.once('tip', 12.5, () => ctx.hud.toast('反時計回りの追い風 × 後ろ向き × チャージ MAX × GOE → クイント'));
   }
 
-  /** Fog parameters for the current moment. */
+  /** Fog parameters for the current moment (reuses internal object). */
   fogParams(): { near: number; far: number; wallR: number; wallK: number } {
     const k = this.wallK;
-    return {
-      near: lerp(WORLD.fogNear, 36, k),
-      far: lerp(WORLD.fogFar, 115, k),
-      wallR: lerp(WORLD.lakeRadius, OUTER.fogWallAfter, k),
-      wallK: lerp(0.97, 0.6, k),
-    };
+    this._fog.near = lerp(WORLD.fogNear, 36, k);
+    this._fog.far = lerp(WORLD.fogFar, 115, k);
+    this._fog.wallR = lerp(WORLD.lakeRadius, OUTER.fogWallAfter, k);
+    this._fog.wallK = lerp(0.97, 0.6, k);
+    return this._fog;
   }
 }

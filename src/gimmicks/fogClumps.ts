@@ -33,6 +33,7 @@ const _v = new Vector3();
 export class FogClumps {
   readonly set: CloudSet;
   private clumps: Clump[] = [];
+  private allGone = false;
 
   constructor(ctx: Ctx, tex: Texture) {
     const n = WORLD.fogClumps.length * PER;
@@ -53,10 +54,13 @@ export class FogClumps {
   }
 
   update(dt: number, ctx: Ctx): void {
+    if (this.allGone) return;
     const p = ctx.player;
     const wind = p.wind;
     let idx = 0;
-    this.clumps.forEach((c, ci) => {
+    let anyVisible = false;
+    for (let ci = 0; ci < this.clumps.length; ci++) {
+      const c = this.clumps[ci];
       const d = Math.hypot(p.x - c.x, p.z - c.z);
       const reach = wind.radius + 5;
       const spinning = p.state === 'spin' && d < reach;
@@ -70,7 +74,9 @@ export class FogClumps {
         if (c.blow >= 1) this.clear(c, ci, ctx);
       } else c.clearT += dt;
 
-      for (const f of c.puffs) {
+      const decay = Math.exp(-(c.cleared ? 0.5 : 2.4) * dt);
+      for (let pi = 0; pi < c.puffs.length; pi++) {
+        const f = c.puffs[pi];
         if (c.cleared) {
           f.op = Math.max(0, f.op - dt * 0.9);
           f.vy += dt * 0.6;
@@ -84,10 +90,10 @@ export class FogClumps {
           f.vy += (f.hy + c.blow * 1.2 - f.y) * 2 * dt;
           f.op = f.base * (1 - c.blow * 0.35);
         }
-        const k = Math.exp(-(c.cleared ? 0.5 : 2.4) * dt);
-        f.vx *= k;
-        f.vy *= k;
-        f.vz *= k;
+        if (f.op > 0.002) anyVisible = true;
+        f.vx *= decay;
+        f.vy *= decay;
+        f.vz *= decay;
         f.x += f.vx * dt;
         f.y += f.vy * dt;
         f.z += f.vz * dt;
@@ -106,8 +112,12 @@ export class FogClumps {
           ctx.shavings.emit(p.x + Math.cos(a) * r, 0.3 + Math.random() * 1.5, p.z + Math.sin(a) * r, -Math.sin(a) * 6, 0.8, Math.cos(a) * 6, 0.8, 0.09, 0.92, 0.96, 1, 0.9, 3, 1);
         }
       }
-    });
+    }
     this.set.commit();
+    if (!anyVisible) {
+      this.allGone = true;
+      this.set.mesh.visible = false;
+    }
   }
 
   private clear(c: Clump, ci: number, ctx: Ctx): void {
@@ -135,11 +145,5 @@ export class FogClumps {
     }
     _v.set(c.x, 1, c.z);
     ctx.sparkles.burst(_v, 24, 3, 1.5, 1, 0.12, 0.8, 0.95, 1, 0);
-    ctx.events.emit('progress', undefined);
-  }
-
-  /** Fog banks count as darkness for the ice under them. */
-  centers(): { x: number; z: number; cleared: boolean }[] {
-    return this.clumps;
   }
 }

@@ -1,22 +1,30 @@
 export const TAU = Math.PI * 2;
 
-export const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
+export const clamp = (v: number, a: number, b: number): number => (Number.isNaN(v) ? a : v < a ? a : v > b ? b : v);
 export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 export const smoothstep = (a: number, b: number, x: number): number => {
+  if (Number.isNaN(x) || Number.isNaN(a) || Number.isNaN(b)) return 0;
+  if (a === b) return x < a ? 0 : 1;
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 };
-/** Frame-rate independent exponential approach. */
-export const damp = (a: number, b: number, lambda: number, dt: number): number =>
-  lerp(a, b, 1 - Math.exp(-lambda * dt));
+/** Frame-rate independent exponential approach. Safe for dt <= 0, huge dt, Infinity, or NaN. */
+export const damp = (a: number, b: number, lambda: number, dt: number): number => {
+  if (Number.isNaN(dt) || dt <= 0 || Number.isNaN(lambda) || lambda <= 0) return a;
+  const k = 1 - Math.exp(-lambda * dt);
+  return lerp(a, b, k);
+};
 
 export function wrapAngle(a: number): number {
+  if (!Number.isFinite(a)) return 0;
   a = (a + Math.PI) % TAU;
   if (a < 0) a += TAU;
   return a - Math.PI;
 }
-export const dampAngle = (a: number, b: number, lambda: number, dt: number): number =>
-  a + wrapAngle(b - a) * (1 - Math.exp(-lambda * dt));
+export const dampAngle = (a: number, b: number, lambda: number, dt: number): number => {
+  if (Number.isNaN(dt) || dt <= 0 || Number.isNaN(lambda) || lambda <= 0) return a;
+  return a + wrapAngle(b - a) * (1 - Math.exp(-lambda * dt));
+};
 
 export function mulberry32(seed: number): () => number {
   return () => {

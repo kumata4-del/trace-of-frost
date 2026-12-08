@@ -6,7 +6,7 @@ import type { Ctx } from '../core/context';
 import { clamp, mulberry32 } from '../core/utils';
 import type { Ice } from '../world/ice';
 import { bake, makeGlow, PAL, shadowed, toon } from '../render/materials';
-import { makeToonGradient } from '../render/textures';
+import { getToonGradient } from '../render/textures';
 
 interface Windmill {
   root: Group;
@@ -24,6 +24,7 @@ interface Windmill {
 }
 
 const _v = new Vector3();
+const MILL_LIGHT_COL = new Color('#ff9e48');
 
 function box(w: number, h: number, d: number, m: MeshToonMaterial, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): Mesh {
   const b = new Mesh(new BoxGeometry(w, h, d), m);
@@ -51,7 +52,7 @@ export class Windmills {
 
     WORLD.windmills.forEach((pos, wi) => {
       const rnd = mulberry32(100 + wi);
-      const windows = new MeshToonMaterial({ color: '#5a4636', gradientMap: makeToonGradient(), emissive: new Color('#ff9a3a'), emissiveIntensity: 0.45 });
+      const windows = new MeshToonMaterial({ color: '#5a4636', gradientMap: getToonGradient(), emissive: new Color('#ff9a3a'), emissiveIntensity: 0.45 });
       const house = new Group();
       // foundation & steps
       house.add(box(2.7, 0.7, 2.3, stone, 0, 0.35, 0));
@@ -170,16 +171,18 @@ export class Windmills {
   }
 
   applyLights(ice: Ice, time: number): void {
-    this.list.forEach((w, i) => {
+    for (let i = 0; i < this.list.length; i++) {
+      const w = this.list[i];
       const flick = 1 + Math.sin(time * 9 + i) * 0.05 + Math.sin(time * 23 + i * 3) * 0.04;
-      ice.setLight(2 + i, w.x, w.z, (w.lit ? 0.25 + Math.min(1, w.litT) * 0.75 : 0.12) * flick, w.lit ? 10 : 5, '#ff9e48');
-    });
+      ice.setLight(2 + i, w.x, w.z, (w.lit ? 0.25 + Math.min(1, w.litT) * 0.75 : 0.12) * flick, w.lit ? 10 : 5, MILL_LIGHT_COL);
+    }
   }
 
   update(dt: number, ctx: Ctx): void {
     const p = ctx.player;
     const wind = p.wind;
-    this.list.forEach((w, i) => {
+    for (let i = 0; i < this.list.length; i++) {
+      const w = this.list[i];
       const d = Math.hypot(p.x - w.x, p.z - w.z);
       if (!w.lit) {
         if (wind.strength > 0 && d < wind.radius + 3) {
@@ -203,7 +206,7 @@ export class Windmills {
       const flick = 0.9 + Math.sin(ctx.time * 7 + i) * 0.06 + Math.sin(ctx.time * 19 + i) * 0.04;
       w.glow.material.opacity = k * 0.8 * flick;
       w.windows.emissiveIntensity = (0.45 + k * 1.5) * flick;
-    });
+    }
   }
 
   private light(w: Windmill, i: number, ctx: Ctx): void {
@@ -224,6 +227,5 @@ export class Windmills {
     _v.set(w.x, 2.5, w.z);
     ctx.sparkles.burst(_v, 30, 3, 2, 1.2, 0.18, 1, 0.75, 0.4, 0.5);
     ctx.events.emit('clear', { kind: 'mill', x: w.x, z: w.z });
-    ctx.events.emit('progress', undefined);
   }
 }

@@ -120,12 +120,12 @@ export class ThinIce {
     _v.set(p.x, 0.3, p.z);
     ctx.sparkles.burst(_v, 40, 4, 4, 1.4, 0.16, 0.6, 0.9, 1, 1);
     ctx.shards.spawn(ctx, p.x, p.z, true);
-    ctx.events.emit('progress', undefined);
   }
 
   update(dt: number, ctx: Ctx): void {
     const pl = ctx.player;
-    for (const p of this.patches) {
+    for (let i = 0; i < this.patches.length; i++) {
+      const p = this.patches[i];
       const u = p.mat.uniforms;
       u.uTime.value = ctx.time;
       u.uCrack.value += (p.crack - u.uCrack.value) * Math.min(1, dt * 4);
@@ -135,11 +135,15 @@ export class ThinIce {
         const target = p.brokenT < 8 ? 1 : 0.3;
         u.uBroken.value += (target - u.uBroken.value) * Math.min(1, dt * (p.brokenT < 8 ? 6 : 0.4));
         u.uGlow.value = Math.max(0, u.uGlow.value - dt);
-        p.chunks.children.forEach((c, k) => {
-          c.position.y = -0.02 + Math.sin(ctx.time * 1.8 + k) * 0.04 - Math.max(0, p.brokenT - 8) * 0.03;
-          c.rotation.x = Math.sin(ctx.time * 1.3 + k * 2) * 0.12;
-        });
-        if (p.brokenT > 14) p.chunks.visible = false;
+        if (p.chunks.visible) {
+          const ch = p.chunks.children;
+          for (let k = 0; k < ch.length; k++) {
+            const c = ch[k];
+            c.position.y = -0.02 + Math.sin(ctx.time * 1.8 + k) * 0.04 - Math.max(0, p.brokenT - 8) * 0.03;
+            c.rotation.x = Math.sin(ctx.time * 1.3 + k * 2) * 0.12;
+          }
+          if (p.brokenT > 14) p.chunks.visible = false;
+        }
       } else {
         const d = Math.hypot(pl.x - p.x, pl.z - p.z);
         if (d < 7) ctx.hud.hint('氷のひび割れ — この上に2回転以上のジャンプで着氷して割れ (Space)');

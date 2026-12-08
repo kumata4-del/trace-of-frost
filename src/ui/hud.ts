@@ -67,7 +67,6 @@ export class Hud {
   private missionHold = 0;
   private scoreEl: HTMLElement;
   private scoreNum: HTMLElement;
-  private scoreGoal: HTMLElement;
   private scoreBar: HTMLElement;
   private starEls: HTMLElement[] = [];
   private millEls: HTMLElement[] = [];
@@ -78,12 +77,19 @@ export class Hud {
   private muteBtn: HTMLButtonElement;
   private fpsEl: HTMLElement;
   private guideDevice: Device | null = null;
+  private lastGuideVisible = true;
   private trickT = 0;
+  private trickShown = false;
   private toastT = 0;
+  private toastShown = false;
   private hintText = '';
   private hintT = 0;
+  private hintShown = false;
   private meterT = 0;
+  private meterShown = false;
   private shownScore = 0;
+  private lastScoreText = '0.00';
+  private lastBarWidth = -1;
   private key = '';
   guideVisible = true;
 
@@ -103,7 +109,6 @@ export class Hud {
     this.scoreEl = el('div', 'res', seal);
     el('span', 'rl', this.scoreEl, '共鳴');
     this.scoreNum = el('span', 'rn', this.scoreEl, '0.00');
-    this.scoreGoal = el('span', 'rg', this.scoreEl, ` / ${RESONANCE.goal.toFixed(2)}`);
     const bar = el('div', 'rb', seal);
     this.scoreBar = el('div', 'rf', bar);
     for (const k of [RESONANCE.melody, RESONANCE.vivid]) {
@@ -162,6 +167,7 @@ export class Hud {
     this.trickEl.classList.remove('show');
     void this.trickEl.offsetWidth;
     this.trickEl.classList.add('show');
+    this.trickShown = true;
     this.trickT = 2.4;
   }
 
@@ -183,6 +189,7 @@ export class Hud {
   toast(text: string): void {
     this.toastEl.textContent = text;
     this.toastEl.classList.add('show');
+    this.toastShown = true;
     this.toastT = 3.8;
   }
 
@@ -248,52 +255,92 @@ export class Hud {
   }
 
   update(dt: number, s: HudState): void {
-    this.trickT -= dt;
-    if (this.trickT <= 0) this.trickEl.classList.remove('show');
-    this.toastT -= dt;
-    if (this.toastT <= 0) this.toastEl.classList.remove('show');
-    this.hintT -= dt;
+    if (this.trickShown) {
+      this.trickT -= dt;
+      if (this.trickT <= 0) {
+        this.trickEl.classList.remove('show');
+        this.trickShown = false;
+      }
+    }
+    if (this.toastShown) {
+      this.toastT -= dt;
+      if (this.toastT <= 0) {
+        this.toastEl.classList.remove('show');
+        this.toastShown = false;
+      }
+    }
     if (this.hintT > 0) {
+      this.hintT -= dt;
       if (this.hintEl.textContent !== this.hintText) this.hintEl.textContent = this.hintText;
-      this.hintEl.classList.add('show');
-    } else this.hintEl.classList.remove('show');
-    this.meterT -= dt;
-    this.meterEl.classList.toggle('show', this.meterT > 0);
+      if (!this.hintShown) {
+        this.hintEl.classList.add('show');
+        this.hintShown = true;
+      }
+    } else if (this.hintShown) {
+      this.hintEl.classList.remove('show');
+      this.hintShown = false;
+    }
+    if (this.meterT > 0) {
+      this.meterT -= dt;
+      if (!this.meterShown) {
+        this.meterEl.classList.add('show');
+        this.meterShown = true;
+      }
+    } else if (this.meterShown) {
+      this.meterEl.classList.remove('show');
+      this.meterShown = false;
+    }
 
     // jump mission: keep the cleared stamp up for a moment, then show the next one
     if (this.missionHold > 0) this.missionHold -= dt;
     if (this.missionHold <= 0) this.drawMission(s.progress, s.quintReady);
 
-    this.guideEl.classList.toggle('hide', !this.guideVisible);
+    if (this.lastGuideVisible !== this.guideVisible) {
+      this.lastGuideVisible = this.guideVisible;
+      this.guideEl.classList.toggle('hide', !this.guideVisible);
+    }
     if (this.guideDevice !== s.device) {
       this.guideDevice = s.device;
       const g = s.device === 'pad' ? PAD_GUIDE : KB_GUIDE;
       this.guideEl.innerHTML = g.map(([k, v]) => `<div><kbd>${k}</kbd><span>${v}</span></div>`).join('');
     }
 
-    // resonance counter (animated count-up)
+    // resonance counter (animated count-up; write DOM only on visible change)
     const p = s.progress;
-    this.shownScore += (p.resonance - this.shownScore) * Math.min(1, dt * 6);
-    if (Math.abs(p.resonance - this.shownScore) < 0.005) this.shownScore = p.resonance;
-    this.scoreNum.textContent = this.shownScore.toFixed(2);
-    this.scoreBar.style.width = `${Math.min(1, p.resonance / RESONANCE.goal) * 100}%`;
-    const mills = p.windmills.filter(Boolean).length;
+    if (this.shownScore !== p.resonance) {
+      this.shownScore += (p.resonance - this.shownScore) * Math.min(1, dt * 6);
+      if (Math.abs(p.resonance - this.shownScore) < 0.005) this.shownScore = p.resonance;
+      const txt = this.shownScore.toFixed(2);
+      if (txt !== this.lastScoreText) {
+        this.lastScoreText = txt;
+        this.scoreNum.textContent = txt;
+      }
+    }
+    const barPct = Math.min(1, p.resonance / RESONANCE.goal) * 100;
+    if (barPct !== this.lastBarWidth) {
+      this.lastBarWidth = barPct;
+      this.scoreBar.style.width = `${barPct}%`;
+    }
+    let mills = 0;
+    for (let i = 0; i < p.windmills.length; i++) if (p.windmills[i]) mills++;
     const key = `${p.stars}|${mills}|${p.sealWeak}|${p.unsealed}|${p.awakened}|${p.level}`;
     if (key !== this.key) {
       this.key = key;
-      const light = (els: HTMLElement[], n: number) => els.forEach((e, i) => {
-        if (i < n && !e.classList.contains('on')) {
-          e.classList.add('on', 'pop');
-          setTimeout(() => e.classList.remove('pop'), 1600);
-        } else if (i >= n) e.classList.remove('on');
-      });
+      const light = (els: HTMLElement[], n: number) => {
+        for (let i = 0; i < els.length; i++) {
+          const e = els[i];
+          if (i < n && !e.classList.contains('on')) {
+            e.classList.add('on', 'pop');
+            setTimeout(() => e.classList.remove('pop'), 1600);
+          } else if (i >= n) e.classList.remove('on');
+        }
+      };
       light(this.starEls, p.stars);
       light(this.millEls, mills);
       this.starNum.textContent = `${p.stars}/${GOALS.stars}`;
       this.millNum.textContent = `${mills}/${GOALS.windmills}`;
       this.starNum.classList.toggle('done', p.stars >= GOALS.stars);
       this.millNum.classList.toggle('done', mills >= GOALS.windmills);
-      this.scoreGoal.style.display = 'none';
       this.scoreEl.parentElement!.classList.toggle('awake', p.awakened);
       this.scoreEl.parentElement!.dataset.level = String(p.level);
       this.orbEl.textContent = p.awakened ? '✺ 覚醒' : p.unsealed ? '✺ 解放' : p.sealWeak ? '◎ 封印が弱まった — 円で囲め' : '◯ 星のオーブは封印されている';

@@ -2,6 +2,7 @@ import type { Object3D, Sprite } from 'three';
 import { Vector3 } from 'three';
 import type { Ctx } from '../core/context';
 import { WORLD } from '../core/config';
+import { removeRimCollidersInPlace } from '../core/gameLogic';
 import { clamp } from '../core/utils';
 import { shockTime } from './awakening';
 import { makeGlow, PAL } from '../render/materials';
@@ -63,7 +64,7 @@ export class RimClear {
     if (this.t >= 0) return;
     this.t = 0;
     // colliders go first: from this frame on nothing on the rim can be hit
-    for (let i = ctx.colliders.length - 1; i >= 0; i--) if (ctx.colliders[i].rim) ctx.colliders.splice(i, 1);
+    removeRimCollidersInPlace(ctx.colliders);
     // each shape melts as the unsealing shockwave sweeps over it
     this.pulseAt = Infinity;
     for (const it of this.items) {
@@ -82,7 +83,6 @@ export class RimClear {
     }
     if (!isFinite(this.pulseAt)) this.pulseAt = 0;
     this.noticeAt = shockTime(WORLD.lakeRadius) + 0.75;
-    ctx.events.emit('progress', undefined);
   }
 
   update(dt: number, ctx: Ctx): void {
@@ -138,7 +138,10 @@ export class RimClear {
       if (u >= 1) {
         it.done = true;
         it.k = 0;
-        for (const o of it.objs) o.visible = false;
+        for (const o of it.objs) {
+          o.visible = false;
+          ctx.mirror.detach(o);
+        }
         for (const g of it.glows) {
           ctx.scene.remove(g);
           g.material.dispose();

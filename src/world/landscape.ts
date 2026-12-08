@@ -15,7 +15,13 @@ const _q = new Quaternion();
 
 /** Prepare a primitive: transform, flat colour, non-indexed, pos+normal+color only. */
 function part(geo: BufferGeometry, color: Color | string, pos: Vector3, rot: Vector3 = new Vector3(), scale: Vector3 = new Vector3(1, 1, 1), flat = false): BufferGeometry {
-  const g = geo.index ? geo.toNonIndexed() : geo;
+  let g: BufferGeometry;
+  if (geo.index) {
+    g = geo.toNonIndexed();
+    geo.dispose();
+  } else {
+    g = geo;
+  }
   g.deleteAttribute('uv');
   if (flat) g.deleteAttribute('normal');
   _q.setFromAxisAngle(new Vector3(1, 0, 0), rot.x);
@@ -142,6 +148,7 @@ function roundRock(
   ico.deleteAttribute('uv');
   ico.deleteAttribute('normal');
   const geo = mergeVertices(ico, 1e-4);
+  ico.dispose();
   const pos = geo.attributes.position;
   const v = new Vector3();
   for (let i = 0; i < pos.count; i++) {
@@ -163,7 +170,9 @@ function roundRock(
     cols[i * 3 + 2] = c.b * k;
   }
   geo.setAttribute('color', new Float32BufferAttribute(cols, 3));
-  out.push(geo.toNonIndexed());
+  const nonIndexed = geo.toNonIndexed();
+  geo.dispose();
+  out.push(nonIndexed);
 }
 
 /** An island: one broad dome with a few smaller rounded shoulders melting into it. */
@@ -242,7 +251,9 @@ function bankMesh(r0: number, r1: number, far: number, height: (x: number, z: nu
   g.setAttribute('color', new Float32BufferAttribute(C, 3));
   g.setIndex(idx);
   g.computeVertexNormals();
-  return g.toNonIndexed();
+  const out = g.toNonIndexed();
+  g.dispose();
+  return out;
 }
 
 /** Distant blue mountains (hidden in the fog until the world awakens): smooth massifs, snow from the shader. */
@@ -386,6 +397,7 @@ export class Landscape {
         for (const k of Object.keys(p.attributes)) if (!['position', 'normal', 'color'].includes(k)) p.deleteAttribute(k);
       }
       const merged = mergeGeometries(list, false)!;
+      for (const p of list) p.dispose();
       merged.computeBoundingSphere();
       return merged;
     };

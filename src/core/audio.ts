@@ -31,10 +31,6 @@ export class AudioEngine {
   private bgmGain!: GainNode;
   private nextWhale = 0;
 
-  get running(): boolean {
-    return !!this.ctx && this.ctx.state === 'running';
-  }
-
   start(): void {
     if (this.ctx) {
       if (this.ctx.state !== 'running') void this.ctx.resume();
@@ -463,43 +459,6 @@ export class AudioEngine {
     this.chime(660 + tier * 220, 0.1, 1.4);
   }
 
-  honk(): void {
-    const ctx = this.ctx;
-    if (!ctx) return;
-    for (let k = 0; k < 2; k++) {
-      const t = ctx.currentTime + k * 0.22 + Math.random() * 0.04;
-      const o1 = ctx.createOscillator();
-      const o2 = ctx.createOscillator();
-      o1.type = 'sawtooth';
-      o2.type = 'square';
-      const f = 300 + Math.random() * 40;
-      o1.frequency.setValueAtTime(f, t);
-      o1.frequency.exponentialRampToValueAtTime(f * 0.82, t + 0.16);
-      o2.frequency.setValueAtTime(f * 1.01, t);
-      o2.frequency.exponentialRampToValueAtTime(f * 0.8, t + 0.16);
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 1050;
-      bp.Q.value = 1.8;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0, t);
-      g.gain.linearRampToValueAtTime(0.16, t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-      o1.connect(bp);
-      o2.connect(bp);
-      bp.connect(g).connect(this.sfx);
-      g.connect(this.verbSend);
-      o1.start(t);
-      o2.start(t);
-      o1.stop(t + 0.25);
-      o2.stop(t + 0.25);
-    }
-  }
-
-  hiss(): void {
-    this.noiseBurst(0.5, 'highpass', 3500, 0.5, 0.12);
-  }
-
   thump(vol = 0.4, f0 = 110): void {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -727,5 +686,12 @@ export class AudioEngine {
       c[i] = ((1 + k) * x) / (1 + k * Math.abs(x));
     }
     return c;
+  }
+
+  dispose(): void {
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
   }
 }
