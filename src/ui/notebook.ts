@@ -1,5 +1,7 @@
 import { GOALS, JUMPS, type JumpType, MISSIONS, OUTER, WORLD } from '../core/config';
 import type { Progress } from '../core/context';
+import type { Device } from '../core/input';
+import { keyText } from '../core/touchMath';
 import { mulberry32, TAU } from '../core/utils';
 
 const INK = '#3d2f24';
@@ -8,14 +10,14 @@ const GOLD = '#a8781e';
 const MAP = 520;
 const S = (MAP / 2 - 16) / (OUTER.wallR + 4);
 
-const TECHS: { name: string; kb: string; pad: string; desc: string; gimmick: string }[] = [
-  { name: '前へ／後ろへ', kb: 'W・↑ ／ S・↓', pad: 'RT ／ LT', desc: '↑ はいつでも前向き滑走 (後ろ向きなら向き直って加速)。↓ は止まってから後ろ滑り、押し続けると後ろ向きに加速。', gimmick: '前向き→アクセル、後ろ向き→トーループ、後ろ向き＋チャージ→ルッツ。' },
-  { name: 'エッジターン', kb: 'Shift + A/D', pad: 'LB/RB + スティック', desc: '横滑りでエッジチャージを溜め、離して加速。後ろ向きならチャージ 1.3 倍。離して 0.3 秒以内のジャンプにもチャージが乗る。', gimmick: '突進してくる極北の迷いペンギンを寸前で切り返すと共鳴ボーナス。' },
-  { name: 'スリーターン', kb: 'F / 右クリック', pad: 'Y', desc: '前向き ↔ 後ろ向きを滑らかに反転。ジャンプの着氷後は自動で後ろ向きになる。', gimmick: '速度を保ったまま後ろ向きに入る — トーループ・ルッツの準備。' },
-  { name: 'ジャンプ', kb: 'Space', pad: 'A', desc: '滞空時間で回転数が決まり、空中で回った数がそのまま判定になる。着氷の瞬間 (±0.12 秒) にもう一度押すと GOE。', gimmick: '2回転以上の着氷でひび割れを割り、星のかけらを出す / 氷面を走る光の刃を跳び越える。' },
-  { name: 'スピン', kb: 'E 長押し', pad: 'X 長押し', desc: '進入速度が回転に。押し続けるほど速く回り、渦の風を起こす。', gimmick: '凍った風車 4基を回して灯をともす / 濃い霧の雲を吹き飛ばして星のかけらを出す。' },
-  { name: 'イナバウアー', kb: 'C 長押し', pad: 'B 長押し', desc: '体を低く反らせて低摩擦で伸びやかに滑る。頭上の低いアーチをくぐる専用の技。', gimmick: '低い氷のアーチをくぐる (共鳴ボーナス)。' },
-  { name: 'コンパルソリー', kb: '滑走で円を描く', pad: '同左', desc: '軌跡が閉じた瞬間を図形として判定する。', gimmick: '星のかけら 5つと風車 4基で封印が弱まり、光の円が浮かぶ — それに沿って星のオーブを一周。' },
+const TECHS: { name: string; kb: string; pad: string; touch: string; desc: string; gimmick: string }[] = [
+  { name: '前へ／後ろへ', kb: 'W・↑ ／ S・↓', pad: 'RT ／ LT', touch: 'スティック ↑ ／ ↓', desc: '↑ はいつでも前向き滑走 (後ろ向きなら向き直って加速)。↓ は止まってから後ろ滑り、押し続けると後ろ向きに加速。', gimmick: '前向き→アクセル、後ろ向き→トーループ、後ろ向き＋チャージ→ルッツ。' },
+  { name: 'エッジターン', kb: 'Shift + A/D', pad: 'LB/RB + スティック', touch: '「エッジ」＋スティック左右', desc: '横滑りでエッジチャージを溜め、離して加速。後ろ向きならチャージ 1.3 倍。離して 0.3 秒以内のジャンプにもチャージが乗る。', gimmick: '突進してくる極北の迷いペンギンを寸前で切り返すと共鳴ボーナス。' },
+  { name: 'スリーターン', kb: 'F / 右クリック', pad: 'Y', touch: '「ターン」', desc: '前向き ↔ 後ろ向きを滑らかに反転。ジャンプの着氷後は自動で後ろ向きになる。', gimmick: '速度を保ったまま後ろ向きに入る — トーループ・ルッツの準備。' },
+  { name: 'ジャンプ', kb: 'Space', pad: 'A', touch: '「ジャンプ」', desc: '滞空時間で回転数が決まり、空中で回った数がそのまま判定になる。着氷の瞬間 (±0.12 秒) にもう一度押すと GOE。', gimmick: '2回転以上の着氷でひび割れを割り、星のかけらを出す / 氷面を走る光の刃を跳び越える。' },
+  { name: 'スピン', kb: 'E 長押し', pad: 'X 長押し', touch: '「スピン」長押し', desc: '進入速度が回転に。押し続けるほど速く回り、渦の風を起こす。', gimmick: '凍った風車 4基を回して灯をともす / 濃い霧の雲を吹き飛ばして星のかけらを出す。' },
+  { name: 'イナバウアー', kb: 'C 長押し', pad: 'B 長押し', touch: '「バウアー」長押し', desc: '体を低く反らせて低摩擦で伸びやかに滑る。頭上の低いアーチをくぐる専用の技。', gimmick: '低い氷のアーチをくぐる (共鳴ボーナス)。' },
+  { name: 'コンパルソリー', kb: '滑走で円を描く', pad: '同左', touch: '滑走で円を描く', desc: '軌跡が閉じた瞬間を図形として判定する。', gimmick: '星のかけら 5つと風車 4基で封印が弱まり、光の円が浮かぶ — それに沿って星のオーブを一周。' },
 ];
 
 function fmtTime(t: number): string {
@@ -31,7 +33,7 @@ export class Notebook {
   private right: HTMLElement;
   private redrawT = 0;
 
-  constructor(root: HTMLElement, private getState: () => { progress: Progress; px: number; pz: number; heading: number; expanded: boolean }) {
+  constructor(root: HTMLElement, private getState: () => { progress: Progress; px: number; pz: number; heading: number; expanded: boolean; device: Device }) {
     this.el = document.createElement('div');
     this.el.id = 'notebook';
     this.el.innerHTML = `
@@ -71,7 +73,8 @@ export class Notebook {
   }
 
   private render(): void {
-    const { progress: p, expanded } = this.getState();
+    const { progress: p, expanded, device } = this.getState();
+    const touch = device === 'touch';
     const ck = (b: boolean) => (b ? '<span class="ck">✓</span>' : '<span class="bx">□</span>');
     const types: JumpType[] = ['A', 'T', 'Lz'];
     const jt = `<table class="jt"><tr><th></th>${[1, 2, 3, 4, 5].map((n) => `<th>${n}回転</th>`).join('')}</tr>${types
@@ -104,7 +107,7 @@ export class Notebook {
       </ul>
       <h2>技の覚え書き</h2>
       <ol class="techs">
-        ${TECHS.map((t) => `<li><div class="tn">${t.name}<span class="keys">${t.kb}・${t.pad}</span></div><div class="td">${t.desc}</div><div class="tg">→ ${t.gimmick}</div></li>`).join('')}
+        ${TECHS.map((t) => `<li><div class="tn">${t.name}<span class="keys">${touch ? t.touch : `${t.kb}・${t.pad}`}</span></div><div class="td">${t.desc}</div><div class="tg">→ ${t.gimmick}</div></li>`).join('')}
       </ol>
       <h3>ジャンプ基礎点</h3>
       ${jt}
@@ -123,7 +126,7 @@ export class Notebook {
       <ul class="prog">
         ${MISSIONS.map((m, i) => (i > p.mission
           ? `<li class="locked"><span class="bx">□</span> ${i + 1}. ？？？</li>`
-          : `<li>${ck(i < p.mission)} ${i + 1}. ${m.title} <span class="keys">${m.codes}</span>${i === p.mission ? ` — ${m.awakened && !p.awakened ? '封印を解いて覚醒すると解禁' : m.how}` : ''}</li>`)).join('')}
+          : `<li>${ck(i < p.mission)} ${i + 1}. ${m.title} <span class="keys">${m.codes}</span>${i === p.mission ? ` — ${m.awakened && !p.awakened ? '封印を解いて覚醒すると解禁' : keyText(m.how, device)}` : ''}</li>`)).join('')}
       </ul>
       <div class="td">ひとつずつ順番に出題される。踏み切りの向き (前向き＝アクセル / 後ろ向き＝トーループ・ルッツ) が合い、着氷で数えた回転数が届けばクリア。</div>
       ${p.unsealed ? '' : recBlock}`;

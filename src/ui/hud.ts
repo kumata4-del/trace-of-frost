@@ -1,6 +1,7 @@
 import { GOALS, MISSIONS, RESONANCE } from '../core/config';
 import type { Progress } from '../core/context';
 import type { Device } from '../core/input';
+import { keyText } from '../core/touchMath';
 
 const KB_GUIDE: [string, string][] = [
   ['W / ↑', '前へ滑る'],
@@ -92,6 +93,8 @@ export class Hud {
   private lastBarWidth = -1;
   private key = '';
   guideVisible = true;
+  /** the device in use: key names inside texts are rewritten for it (see keyText) */
+  device: Device = 'kb';
 
   constructor(root: HTMLElement) {
     const title = el('div', 'hud-title', root);
@@ -104,6 +107,21 @@ export class Hud {
     this.muteBtn = el('button', 'hud-btn', btns, '');
     this.muteBtn.addEventListener('click', () => this.onMute?.());
     this.setMuted(false);
+    // phones: a full-screen toggle (shown only on touch, where the API exists)
+    const root0 = document.documentElement;
+    if (document.fullscreenEnabled && typeof root0.requestFullscreen === 'function') {
+      const fs = el('button', 'hud-btn hud-fs', btns, '<span class="ico">⛶</span> 全画面');
+      fs.addEventListener('click', () => {
+        if (document.fullscreenElement) void document.exitFullscreen();
+        else {
+          void root0.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+            const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+            void o.lock?.('landscape').catch(() => {});
+          }).catch(() => {});
+        }
+      });
+      document.addEventListener('fullscreenchange', () => fs.classList.toggle('off', !!document.fullscreenElement));
+    }
 
     const seal = el('div', 'hud-seal', tr);
     this.scoreEl = el('div', 'res', seal);
@@ -131,8 +149,10 @@ export class Hud {
     this.trickSub = el('div', 'ts', this.trickEl);
     this.trickScore = el('div', 'tsc', this.trickEl);
 
-    this.hintEl = el('div', 'hud-hint', root);
-    this.toastEl = el('div', 'hud-toast', root);
+    // one box for both messages: free-standing on desktop, a stack between the thumbs on touch
+    const msgs = el('div', 'hud-msgs', root);
+    this.toastEl = el('div', 'hud-toast', msgs);
+    this.hintEl = el('div', 'hud-hint', msgs);
 
     this.meterEl = el('div', 'hud-meter', root);
     this.meterLabel = el('span', 'ml', this.meterEl);
@@ -162,7 +182,7 @@ export class Hud {
   /** Trick popup. `score` shows the points added to the resonance. */
   trick(title: string, sub = '', score?: number): void {
     this.trickTitle.textContent = title;
-    this.trickSub.textContent = sub;
+    this.trickSub.textContent = keyText(sub, this.device);
     this.trickScore.textContent = score !== undefined ? `+${score.toFixed(2)}` : '';
     this.trickEl.classList.remove('show');
     void this.trickEl.offsetWidth;
@@ -178,7 +198,7 @@ export class Hud {
       return;
     }
     this.trickTitle.textContent = title;
-    this.trickSub.textContent = sub;
+    this.trickSub.textContent = keyText(sub, this.device);
     this.trickScore.textContent = '';
     this.trickEl.classList.remove('tick');
     void this.trickEl.offsetWidth;
@@ -187,7 +207,7 @@ export class Hud {
   }
 
   toast(text: string): void {
-    this.toastEl.textContent = text;
+    this.toastEl.textContent = keyText(text, this.device);
     this.toastEl.classList.add('show');
     this.toastShown = true;
     this.toastT = 3.8;
@@ -195,7 +215,7 @@ export class Hud {
 
   /** Contextual hint; must be called every frame while relevant. */
   hint(text: string): void {
-    this.hintText = text;
+    this.hintText = keyText(text, this.device);
     this.hintT = 0.25;
   }
 
@@ -216,7 +236,7 @@ export class Hud {
     const total = MISSIONS.length;
     const m = MISSIONS[p.mission];
     const locked = !!m?.awakened && !p.awakened;
-    const key = `${p.mission}|${locked}|${quintReady && !!m?.awakened}`;
+    const key = `${p.mission}|${locked}|${quintReady && !!m?.awakened}|${this.device}`;
     if (key === this.missionKey) return;
     const advanced = this.missionKey !== '' && !this.missionKey.startsWith(`${p.mission}|`);
     this.missionKey = key;
@@ -234,7 +254,7 @@ export class Hud {
       this.missionNum.textContent = `${p.mission + 1}/${total}`;
       this.missionTitle.textContent = m.title;
       this.missionCodes.textContent = m.codes;
-      this.missionHow.textContent = locked ? '封印を解いて覚醒すると解禁される' : m.awakened && quintReady ? 'いまなら5回転で踏み切れる — Space!' : m.how;
+      this.missionHow.textContent = keyText(locked ? '封印を解いて覚醒すると解禁される' : m.awakened && quintReady ? 'いまなら5回転で踏み切れる — Space!' : m.how, this.device);
     }
     if (advanced) {
       e.classList.remove('next');
@@ -255,6 +275,7 @@ export class Hud {
   }
 
   update(dt: number, s: HudState): void {
+    this.device = s.device;
     if (this.trickShown) {
       this.trickT -= dt;
       if (this.trickT <= 0) {
@@ -301,7 +322,8 @@ export class Hud {
     }
     if (this.guideDevice !== s.device) {
       this.guideDevice = s.device;
-      const g = s.device === 'pad' ? PAD_GUIDE : KB_GUIDE;
+      // touch: the on-screen buttons label themselves
+      const g = s.device === 'pad' ? PAD_GUIDE : s.device === 'touch' ? [] : KB_GUIDE;
       this.guideEl.innerHTML = g.map(([k, v]) => `<div><kbd>${k}</kbd><span>${v}</span></div>`).join('');
     }
 

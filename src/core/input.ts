@@ -1,8 +1,26 @@
 import { clamp } from './utils';
 
-export type Device = 'kb' | 'pad';
+export type Device = 'kb' | 'pad' | 'touch';
 
-/** Unified action state from keyboard + Gamepad API. */
+/** On-screen controls (see ui/touchControls.ts): held state + one-shot presses. */
+export interface TouchSource {
+  steer: number;
+  push: number;
+  brake: number;
+  edge: boolean;
+  jump: boolean;
+  spin: boolean;
+  bauer: boolean;
+  consume(): { jump: boolean; spin: boolean; flip: boolean; any: boolean };
+  release(): void;
+}
+
+/** A phone or tablet: the primary pointer is a finger and nothing can hover. */
+export function isTouchDevice(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(hover: none) and (pointer: coarse)').matches;
+}
+
+/** Unified action state from keyboard + Gamepad API + on-screen touch controls. */
 export interface Actions {
   steer: number; // -1 left .. +1 right
   push: number; // 0..1
@@ -24,7 +42,9 @@ const GAME_KEYS = new Set([
 ]);
 
 export class Input {
-  device: Device = 'kb';
+  device: Device = isTouchDevice() ? 'touch' : 'kb';
+  /** on-screen controls, once the UI has built them */
+  touch: TouchSource | null = null;
   readonly a: Actions = {
     steer: 0, push: 0, brake: 0, edge: false, jump: false, jumpPressed: false, spin: false,
     spinPressed: false, bauer: false, flipPressed: false, mapPressed: false, mutePressed: false, anyPressed: false,
@@ -37,6 +57,7 @@ export class Input {
   private readonly onKeyUp: (e: KeyboardEvent) => void;
   private readonly onBlur: () => void;
   private readonly onPointerDown: (e: PointerEvent) => void;
+  private readonly onPointerUp: () => void;
   private readonly onContextMenu: (e: MouseEvent) => void;
 
   constructor() {
@@ -44,23 +65,29 @@ export class Input {
       if (GAME_KEYS.has(e.code)) e.preventDefault();
       if (!e.repeat) this.pressed.add(e.code);
       this.keys.add(e.code);
+      if (this.device !== 'kb') this.touch?.release();
       this.device = 'kb';
       this.onFirstGesture?.();
     };
     this.onKeyUp = (e) => { this.keys.delete(e.code); };
     this.onBlur = () => { this.keys.clear(); };
     this.onPointerDown = (e) => {
+      if (e.pointerType === 'touch') this.device = 'touch';
       this.onFirstGesture?.();
       const t = e.target as HTMLElement | null;
       if (e.button === 2 && t?.id === 'gl') this.pressed.add('Mouse2');
     };
+    // iOS only unlocks audio on the *end* of a touch
+    this.onPointerUp = () => this.onFirstGesture?.();
     this.onContextMenu = (e) => {
-      if ((e.target as HTMLElement | null)?.id === 'gl') e.preventDefault();
+      // right-click on the lake = three-turn; a long press on a phone must not open a menu either
+      if ((e.target as HTMLElement | null)?.id === 'gl' || this.device === 'touch') e.preventDefault();
     };
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('contextmenu', this.onContextMenu);
   }
 
@@ -69,6 +96,7 @@ export class Input {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('contextmenu', this.onContextMenu);
   }
 
@@ -130,6 +158,24 @@ export class Input {
       this.padPrev.length = btns.length;
       for (let i = 0; i < btns.length; i++) this.padPrev[i] = btns[i].pressed;
       break;
+    }
+
+    const t = this.touch;
+    if (t) {
+      const tp = t.consume();
+      if (this.device === 'touch') {
+        steer += t.steer;
+        push = Math.max(push, t.push);
+        brake = Math.max(brake, t.brake);
+        edge = edge || t.edge;
+        jump = jump || t.jump;
+        jumpPressed = jumpPressed || tp.jump;
+        spin = spin || t.spin;
+        spinPressed = spinPressed || tp.spin;
+        bauer = bauer || t.bauer;
+        flipPressed = flipPressed || tp.flip;
+        anyPressed = anyPressed || tp.any;
+      }
     }
 
     a.steer = clamp(steer, -1, 1);

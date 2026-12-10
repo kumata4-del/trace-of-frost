@@ -11,7 +11,7 @@ import { AudioEngine } from './core/audio';
 import { RESONANCE, WORLD } from './core/config';
 import type { Ctx, Progress } from './core/context';
 import { Events } from './core/events';
-import { Input } from './core/input';
+import { type Device, Input, isTouchDevice } from './core/input';
 import { sanitizeDt } from './core/physics';
 import { clamp, damp, dampAngle, lerp, smoothstep } from './core/utils';
 import { Arches } from './gimmicks/arches';
@@ -36,6 +36,7 @@ import {
 } from './render/textures';
 import { Hud, type HudState } from './ui/hud';
 import { Notebook } from './ui/notebook';
+import { TouchControls } from './ui/touchControls';
 import { areaSDF } from './world/area';
 import { Boundary } from './world/boundary';
 import { CloudWall } from './world/clouds';
@@ -51,6 +52,7 @@ const SUN_DIR = new Vector3(-0.5, 0.45, 0.6).normalize();
 const SUN_RIGHT = new Vector3().crossVectors(new Vector3(0, 1, 0), SUN_DIR).normalize();
 const SUN_UP = new Vector3().crossVectors(SUN_DIR, SUN_RIGHT).normalize();
 const SHADOW_MAP = 2048;
+const CAM_FOV = 40;
 const _v = new Vector3();
 const LANTERN_LIGHT_COL = new Color('#ffa34d');
 const WHALE_LIGHT_COL = new Color('#7ff0d8');
@@ -124,6 +126,9 @@ class Game {
   private lastFlashV = 0;
   private flashEl: HTMLElement;
   private hudState!: HudState;
+  private touch!: TouchControls;
+  private shownDevice: Device | null = null;
+  private portrait = false;
   private readonly onKeyDown: (e: KeyboardEvent) => void;
   private readonly onResize: () => void;
   private unsealK = 0;
@@ -146,7 +151,8 @@ class Game {
   constructor() {
     const canvas = document.getElementById('gl') as HTMLCanvasElement;
     this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    // phones have very dense screens and small GPUs: render a little under native there
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouchDevice() ? 1.5 : 1.75));
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = ACESFilmicToneMapping; // project rule: always filmic
     this.renderer.toneMappingExposure = 1.3;
@@ -156,7 +162,7 @@ class Game {
     this.renderer.localClippingEnabled = true; // mirror proxies are clipped at the ice plane
     this.renderer.info.autoReset = false;
 
-    this.camera = new PerspectiveCamera(40, 1, 0.3, 900);
+    this.camera = new PerspectiveCamera(CAM_FOV, 1, 0.3, 900);
     this.fog = new Fog(PAL.fog.clone(), WORLD.fogNear, WORLD.fogFar);
     setFogParams(this.fog, WORLD.fogNear, WORLD.fogFar, WORLD.lakeRadius, 0.97);
     this.scene.fog = this.fog;
@@ -181,6 +187,8 @@ class Game {
     (document.querySelector('.grain') as HTMLElement).style.backgroundImage = `url(${makeGrainDataURL()})`;
     this.flashEl = document.getElementById('flash')!;
     this.hud = new Hud(document.getElementById('hud')!);
+    this.touch = new TouchControls(document.getElementById('hud')!);
+    this.input.touch = this.touch;
 
     // layers
     const mirror = new MirrorSystem();
@@ -309,7 +317,7 @@ class Game {
     });
 
     this.notebook = new Notebook(document.getElementById('app')!, () => ({
-      progress: this.ctx.progress, px: this.player.x, pz: this.player.z, heading: this.player.heading, expanded: this.ctx.expanded,
+      progress: this.ctx.progress, px: this.player.x, pz: this.player.z, heading: this.player.heading, expanded: this.ctx.expanded, device: this.input.device,
     }));
     this.hudState = { quintReady: false, device: this.input.device, progress };
     this.hud.onBook = () => this.toggleBook();
@@ -329,6 +337,7 @@ class Game {
     this.resize();
     this.timer.connect(document);
     setTimeout(() => document.getElementById('intro')?.classList.add('gone'), 10000);
+    this.applyDevice();
     this.hud.toast('W で漕ぎ出そう — M で凍湖のノートを開く');
     if (this.debug) (window as unknown as { __game: Game }).__game = this;
     this.renderer.setAnimationLoop(() => this.frame());
@@ -339,6 +348,18 @@ class Game {
     if (this.started) return;
     this.started = true;
     document.getElementById('intro')?.classList.add('gone');
+  }
+
+  /** Keyboard, gamepad or touch: show the matching controls and wording. */
+  private applyDevice(): void {
+    const d = this.input.device;
+    if (d === this.shownDevice) return;
+    this.shownDevice = d;
+    this.hud.device = d;
+    document.getElementById('app')!.classList.toggle('touch', d === 'touch');
+    if (d !== 'touch') this.touch.release();
+    const tip = document.querySelector('#intro .i4');
+    if (tip) tip.textContent = d === 'touch' ? '画面にタッチすると、はじまります（音が鳴ります）' : 'クリック / 何かキーを押すと音が鳴ります';
   }
 
   private toggleMute(): void {
@@ -375,6 +396,9 @@ class Game {
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
+    this.portrait = h > w * 1.15;
+    // a phone held upright: widen the lens so the view to the sides stays as wide as on a square screen
+    this.camera.fov = w >= h ? CAM_FOV : Math.min(66, (2 * Math.atan(Math.tan((CAM_FOV * Math.PI) / 360) * (h / w)) * 180) / Math.PI);
     this.camera.updateProjectionMatrix();
     const scale = (h * this.renderer.getPixelRatio()) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
     this.shavings.setScale(scale);
@@ -386,6 +410,7 @@ class Game {
     const rawDt = this.timer.getDelta();
     const dt = sanitizeDt(rawDt);
     this.input.update();
+    this.applyDevice();
     const a = this.input.a;
     if (a.anyPressed && !this.started) this.start();
     if (a.mapPressed) this.toggleBook();
@@ -461,6 +486,7 @@ class Game {
     ctx.mirror.update();
     this.audio.update(p.speed, p.slip, p.grounded, p.state === 'spin' ? p.spinRate : 0, p.visualYaw, p.brake);
     this.hudState.quintReady = p.quintReady(ctx);
+    this.touch.setQuint(this.hudState.quintReady);
     this.hudState.device = this.input.device;
     this.hud.update(realDt, this.hudState);
 
@@ -546,7 +572,9 @@ class Game {
     }
     const zoom = this.awakening.zoom;
     const lead = 0.34; // look a little ahead along the direction of travel
-    const ahead = 3.2 * (1 - zoom); // keep the skater in the lower-middle of the frame
+    // keep the skater in the lower-middle of the frame; on an upright phone the lower third
+    // belongs to the thumbs and the messages, so she rides nearer the centre there
+    const ahead = 3.2 * (1 - zoom) * (this.portrait ? 0.2 : 1);
     const ax = Math.sin(this.camYaw) * ahead, az = Math.cos(this.camYaw) * ahead;
     this.camTarget.x = damp(this.camTarget.x, p.x + p.vx * lead + ax, 6, dt);
     this.camTarget.z = damp(this.camTarget.z, p.z + p.vz * lead + az, 6, dt);
