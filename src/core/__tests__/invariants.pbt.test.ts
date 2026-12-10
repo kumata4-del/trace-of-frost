@@ -221,9 +221,12 @@ describe('Implicit Invariants: Formal Verification & Counterexample Guards', () 
 
           const judged = judgeLandingRotations(jumpAngle, launch.type);
           expect(judged).toBe(launch.rot);
-          // Even though awakened became true mid-air, pre-awakening jump cannot falsely clear mission #5 (quint)
+          // Even though awakened became true mid-air, a pre-awakening jump cannot falsely clear
+          // mission #5 (quint) or #6 (sextuple)
           const m5 = judgeMission(4, awakened, launch.type, judged);
           expect(m5.status).not.toBe('cleared');
+          const m6 = judgeMission(5, awakened, launch.type, judged);
+          expect(m6.status).not.toBe('cleared');
         },
       ),
       { numRuns: 300 },

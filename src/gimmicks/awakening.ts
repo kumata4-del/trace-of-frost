@@ -26,7 +26,7 @@ export function shockTime(r: number): number {
  *   1.5s+ aurora curtains fade in, lake colours shift to aurora green/blue/gold
  *   3.0s  the ancient ice whale wakes beneath the ice
  *   4.5s  aurora arpeggio BGM
- *   6.0s  awakened mode: tailwind, aurora trails, quint unlocked
+ *   6.0s  awakened mode: tailwind, aurora trails, quint and sextuple unlocked
  */
 export class Awakening {
   t = -1;
@@ -128,10 +128,11 @@ export class Awakening {
     this.once('awake', 6.0, () => {
       ctx.progress.awakened = true;
       ctx.progress.record.awakenScore = ctx.progress.resonance;
-      ctx.hud.trick('覚醒', '光の追い風が吹く — 5回転クイント解禁');
+      ctx.hud.trick('覚醒', '光の追い風が吹く — 5回転・6回転 解禁');
     });
     this.once('whaleNote', 8.4, () => ctx.hud.toast('氷下の精霊鯨が目を覚ました — 湖底を巨きな影が渡っていく'));
-    this.once('tip', 12.5, () => ctx.hud.toast('反時計回りの追い風 × 後ろ向き × チャージ MAX × GOE → クイント'));
+    this.once('tip', 12.5, () => ctx.hud.toast('氷を流れる光の筋が追い風 — 同じ向き（時計回り）に滑ると乗れる。後ろ向き × チャージ MAX でクイント'));
+    this.once('after', 17.5, () => ctx.hud.toast('目覚めた凍湖に、星座の星・オーロラの道・流れ星が現れた — くわしくはノートに'));
   }
 
   /** Fog parameters for the current moment (reuses internal object). */

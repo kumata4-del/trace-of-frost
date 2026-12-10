@@ -2,7 +2,7 @@ import { GOALS, type JumpType, MISSIONS } from './config';
 import { clamp, type P2, pointInPolygon, segIntersect } from './utils';
 
 // ---------------------------------------------------------------------------
-// Jump mission judgement (5 sequential missions)
+// Jump mission judgement (sequential missions, see MISSIONS)
 // ---------------------------------------------------------------------------
 
 export type MissionJudgeStatus = 'none' | 'cleared' | 'locked' | 'wrong_facing' | 'under_rotated' | 'ignored';
@@ -19,11 +19,11 @@ export interface MissionJudgeResult {
 }
 
 /**
- * Pure judgement for the 5-stage sequential jump missions.
+ * Pure judgement for the sequential jump missions.
  * Invariants:
  *  - Advances at most 1 mission per landing (nextMission <= missionIndex + 1).
  *  - Forward take-off is strictly type === 'A'; backward is 'T' or 'Lz'.
- *  - Mission with `awakened: true` (5th quint mission) can never clear while awakened === false.
+ *  - Missions with `awakened: true` (quint, sextuple) can never clear while awakened === false.
  */
 export function judgeMission(
   missionIndex: number,

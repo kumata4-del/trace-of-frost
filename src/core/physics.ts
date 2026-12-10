@@ -23,6 +23,8 @@ export interface FrictionResult {
 export interface TakeoffResult {
   type: JumpType;
   quint: boolean;
+  /** armed for six rotations (then `quint` is false) */
+  sext: boolean;
   vy: number;
   dur: number;
   rot: number;
@@ -58,10 +60,19 @@ export function sanitizeDt(dt: number, maxDt = MAX_DT): number {
   return dt > maxDt ? maxDt : dt;
 }
 
+/** Edge-charge thresholds: Lv.1 (edge boost, Lutz), Lv.2, Lv.3 = MAX (what quint and sextuple ask for). */
+export const CHARGE_LEVELS = [0.3, 0.6, 0.95] as const;
+
+/** Edge-charge level 0..3 for a charge of 0..1. */
+export function chargeLevel(charge: number): number {
+  if (!(charge >= CHARGE_LEVELS[0])) return 0;
+  return charge >= CHARGE_LEVELS[2] ? 3 : charge >= CHARGE_LEVELS[1] ? 2 : 1;
+}
+
 /** Determine jump type from facing and edge state. Forward is always Axel ('A'). */
 export function nextJumpType(backward: boolean, drift: boolean, charge: number): JumpType {
   if (!backward) return 'A';
-  return drift || charge >= 0.3 ? 'Lz' : 'T';
+  return drift || charge >= CHARGE_LEVELS[0] ? 'Lz' : 'T';
 }
 
 /** Whether a 5-rotation quint takeoff is currently armed. */
@@ -72,7 +83,21 @@ export function isQuintReady(
   goeBoostT: number,
   tailwind: number,
 ): boolean {
-  return awakened && backward && charge >= 0.95 && (goeBoostT > 0 || tailwind > 0.5);
+  return awakened && backward && charge >= CHARGE_LEVELS[2] && (goeBoostT > 0 || tailwind > 0.5);
+}
+
+/**
+ * Whether a 6-rotation takeoff is currently armed: everything a quint asks for,
+ * but with the GOE boost *and* the tailwind at the same time.
+ */
+export function isSextReady(
+  awakened: boolean,
+  backward: boolean,
+  charge: number,
+  goeBoostT: number,
+  tailwind: number,
+): boolean {
+  return awakened && backward && charge >= CHARGE_LEVELS[2] && goeBoostT > 0 && tailwind > 0.5;
 }
 
 /**
@@ -100,6 +125,7 @@ export function judgeLandingRotations(angle: number, type: JumpType): number {
  *  - dur > 0, vy > 0
  *  - 1 <= rot <= JUMPS[type].max
  *  - !awakened => rot <= 4; type === 'A' => rot <= 4
+ *  - rot === 6 <=> sext (six rotations are never reached by airtime alone); quint => rot === 5
  *  - countRotations(turns * TAU, type) === rot
  */
 export function computeTakeoff(
@@ -120,18 +146,20 @@ export function computeTakeoff(
   const safeStartY = Number.isFinite(startY) ? Math.max(0, startY) : 0;
 
   const type = nextJumpType(backward, drift, safeCharge);
-  const quint = isQuintReady(awakened, backward, safeCharge, goeBoostT, tailwind) && type !== 'A';
+  const sext = isSextReady(awakened, backward, safeCharge, goeBoostT, tailwind) && type !== 'A';
+  const quint = !sext && isQuintReady(awakened, backward, safeCharge, goeBoostT, tailwind) && type !== 'A';
   let vy = Math.max(0.5, 5.4 + 0.27 * safeSpeed + 3.6 * safeCharge + (level >= 2 ? 0.6 : 0) + safeExtra);
   if (quint) vy = Math.max(vy, 14.6);
+  if (sext) vy = Math.max(vy, 16.9);
 
   const dur = (vy + Math.sqrt(vy * vy + 2 * PHYS.gravity * safeStartY)) / PHYS.gravity;
   let rot = 1;
-  while (rot < 5 && dur >= ROT_AIRTIME[rot + 1]) rot++;
-  const cap = type === 'A' ? JUMPS.A.max : awakened ? 5 : 4;
+  while (rot < 6 && dur >= ROT_AIRTIME[rot + 1]) rot++;
+  const cap = type === 'A' ? JUMPS.A.max : sext ? 6 : awakened ? 5 : 4;
   rot = Math.min(rot, cap);
   const turns = rot + (type === 'A' ? 0.5 : 0);
 
-  return { type, quint, vy, dur, rot, turns };
+  return { type, quint, sext, vy, dur, rot, turns };
 }
 
 /**

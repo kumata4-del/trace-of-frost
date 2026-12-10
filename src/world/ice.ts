@@ -6,7 +6,7 @@ import { WORLD } from '../core/config';
 import { PAL } from '../render/materials';
 
 export const MAX_SHADOWS = 28;
-export const MAX_ICE_LIGHTS = 7;
+export const MAX_ICE_LIGHTS = 10;
 /** Fade passes until 8-bit alpha (1 - 0.022)^n < 1/255, after which GPU uploads stop completely. */
 const FADE_STEPS_MAX = 260;
 
@@ -159,6 +159,9 @@ export class Ice {
         uAwake: { value: 0 },
         uClarity: { value: 0 },
         uAurora: { value: 0 },
+        // how far the sky has woken (AFTER.sky), each 0..1: x first step, y river of stars, z third step, w every star out
+        uSky: { value: new Vector4() },
+        uSkyPulse: { value: 0 },
       },
     ]);
     // arrays must reference our live objects (merge clones them)
@@ -191,7 +194,8 @@ export class Ice {
         uniform sampler2D uTrail;
         uniform vec4 uTrailRect;
         uniform vec3 uIceColor, uDeepColor, uSkyColor, uSunDir, uSunColor;
-        uniform float uTime, uTrailGlow, uAwake, uClarity, uAurora;
+        uniform float uTime, uTrailGlow, uAwake, uClarity, uAurora, uSkyPulse;
+        uniform vec4 uSky;
         uniform vec3 uTrailTint;
         uniform vec4 uShadows[MAX_SHADOWS];
         uniform int uShadowCount;
@@ -247,6 +251,42 @@ export class Ice {
           vec3 sky = mix(uSkyColor, uSunColor * 0.85, sunward * 0.55 * (1.0 - uAurora * 0.6));
           sky = mix(sky, auroraCol(p * 0.5, uTime) * 0.85 + uSkyColor * 0.35, uAurora * (0.3 + 0.7 * bands));
           col = mix(col, sky, fres * 0.78 * (1.0 - 0.3 * uClarity));
+
+          // The waking sky, mirrored (after the awakening; all of it is reflection, nothing is drawn into the ice).
+          if (uSky.x + uSkyPulse > 0.001) {
+            // the surge when the sky wakes a step further: the whole mirror flares in aurora colours
+            float surge = vnoise(vec2(p.x * 0.03 - uTime * 0.2, p.y * 0.05 + uTime * 0.1));
+            col += auroraCol(p * 0.5, uTime) * (0.35 + 0.65 * surge) * 0.26 * uSkyPulse;
+            // stars: picked by the reflected direction, so they hold still in the mirror as she skates
+            float starry = uSky.y + uSky.w;
+            if (starry > 0.001) {
+              float bd = dot(R, normalize(vec3(0.42, 0.50, -0.76)));
+              float band = exp(-bd * bd * 22.0); // the river of stars
+              // an even lattice over the mirrored sky (stereographic: no pinching straight overhead)
+              vec2 sq = R.xz / (1.0 + R.y);
+              // bright stars: few, soft-edged, pale gold and pale blue
+              vec2 sp = sq * 62.0;
+              vec2 sc = floor(sp);
+              vec2 so = fract(sp) - 0.5 - (vec2(h21(sc + 5.3), h21(sc + 9.1)) - 0.5) * 0.6;
+              float sd = length(so);
+              float big = 0.6 + 0.8 * h21(sc + 7.7);
+              float core = (1.0 - smoothstep(0.02, 0.075 * big, sd)) + 0.35 * exp(-sd * sd * 110.0 / big);
+              float tw = 0.6 + 0.4 * sin(uTime * 2.2 + h21(sc + 3.1) * 40.0);
+              // in the river they crowd together; with every star out they fill the whole mirror
+              float dens = max(band * 0.36 * uSky.y, 0.16 * uSky.w) + 0.035 * uSky.y;
+              float star = step(1.0 - dens, h21(sc)) * core * tw;
+              vec3 starCol = mix(vec3(1.0, 0.90, 0.68), vec3(0.78, 0.90, 1.0), step(0.5, h21(sc + 1.7)));
+              // star dust along the river, and its faint blue glow
+              vec2 dp = sq * 190.0;
+              vec2 dc = floor(dp);
+              vec2 dof = fract(dp) - 0.5 - (vec2(h21(dc + 2.3), h21(dc + 6.1)) - 0.5) * 0.6;
+              float dust = step(0.70, h21(dc + 17.0)) * (1.0 - smoothstep(0.05, 0.2, length(dof)))
+                * (0.5 + 0.5 * sin(uTime * 1.3 + h21(dc) * 30.0));
+              float cloud = 0.45 + 0.55 * vnoise(sq * 9.0);
+              col += starCol * star * (1.0 + 0.4 * uSky.w)
+                + (vec3(0.82, 0.92, 1.0) * dust * 0.6 + vec3(0.10, 0.20, 0.55) * cloud * 0.22) * band * uSky.y;
+            }
+          }
 
           float glint = pow(max(dot(R, uSunDir), 0.0), 48.0);
           col += uSunColor * glint * 0.45;

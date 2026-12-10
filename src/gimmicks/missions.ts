@@ -7,7 +7,7 @@ import { judgeMission } from '../core/gameLogic';
 const _v = new Vector3();
 
 /**
- * Five jump missions, offered one at a time in a fixed order.
+ * The jump missions (`MISSIONS`), offered one at a time in a fixed order.
  *
  * Judged on the `land` event, which fires exactly once per touchdown with the
  * rotation count the body really turned and the jump type fixed at take-off:
@@ -25,7 +25,7 @@ export class Missions {
     const res = judgeMission(pr.mission, pr.awakened, e.type, e.rotations);
     if (res.status !== 'cleared') {
       if (res.status === 'locked' && e.rotations >= 4) {
-        ctx.hud.toast('5回転クイントは、封印を解いて覚醒してから');
+        ctx.hud.toast(`${res.requiredRot}回転は、封印を解いて覚醒してから`);
       } else if (res.status === 'wrong_facing') {
         ctx.hud.toast(`踏み切りの向きが違う — いまのミッションは${res.requiredForward ? '前向き (アクセル)' : '後ろ向き (トーループ / ルッツ)'}`);
       } else if (res.status === 'under_rotated') {

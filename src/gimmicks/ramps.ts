@@ -11,7 +11,7 @@ const H = 1.05;
 
 interface Ramp { sx: number; sz: number; dx: number; dz: number; prevU: number }
 
-/** Ice kickers in the hidden ring corridor (face the counter-clockwise tailwind). */
+/** Ice kickers in the hidden ring corridor (face the tailwind, which runs clockwise seen from above). */
 export class Ramps {
   private list: Ramp[] = [];
 

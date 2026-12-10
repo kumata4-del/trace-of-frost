@@ -28,6 +28,7 @@ export class AudioEngine {
   private bgmOn = false;
   private bgmT = 0;
   private bgmStep = 0;
+  private skyStep = 0;
   private bgmGain!: GainNode;
   private nextWhale = 0;
 
@@ -270,6 +271,10 @@ export class AudioEngine {
         const ch = chords[bar];
         const f = ch[pattern[k]];
         this.pluck(f * 2, this.bgmT, 0.045, 1.3, 'triangle', (k / 7 - 0.5) * 0.8);
+        // the waking sky adds voices: bells (step 2), a high counter line (step 3), a deep root (step 4)
+        if (this.skyStep >= 2 && k === 4) this.chime(ch[3] * 4, 0.02, 2.2, Math.max(0, this.bgmT - now), 0.5);
+        if (this.skyStep >= 3 && k % 2 === 1) this.pluck(ch[[5, 3, 4, 2][(k - 1) / 2]] * 4, this.bgmT, 0.018, 0.9, 'sine', -(k / 7 - 0.5) * 0.8);
+        if (this.skyStep >= 4 && k === 0) this.pluck(ch[0] / 2, this.bgmT, 0.07, 3.4, 'sine');
         if (k === 0) {
           this.pluck(ch[0], this.bgmT, 0.07, 3.2, 'sine');
           if (bar === 0 && Math.floor(this.bgmStep / 32) % 2 === 1) this.chime(ch[5] * 2, 0.05, 3.5);
@@ -306,6 +311,14 @@ export class AudioEngine {
     this.noiseBurst(1.2, 'lowpass', 600, 0.7, 0.4);
     [293.66, 369.99, 440, 587.33, 739.99, 880, 1174.66, 1479.98].forEach((f, i) =>
       this.chime(f, 0.09, 5, i * 0.03, (i / 7 - 0.5) * 1.2));
+  }
+
+  /** The quint's chord with a brighter crown on top, for the 6-rotation landing. */
+  sextChord(): void {
+    if (!this.ctx) return;
+    this.quintChord();
+    this.thump(0.6, 62);
+    [1760, 2217.46, 2349.32, 2959.96].forEach((f, i) => this.chime(f, 0.06, 5.5, 0.26 + i * 0.07, (i / 3 - 0.5) * 1.4));
   }
 
   /** Penguin squawk (short nasal bray). */
@@ -345,6 +358,19 @@ export class AudioEngine {
 
   ready(): void {
     [587.33, 739.99, 880, 1174.66].forEach((f, i) => this.chime(f, 0.09, 3.5, i * 0.18));
+  }
+
+  /** The music follows the sky: 0..4, see AFTER.sky. */
+  setSkyStep(step: number): void {
+    this.skyStep = step;
+  }
+
+  /** The sky wakes one step further: a rising chord, fuller each time. */
+  skyUp(step: number): void {
+    const notes = [587.33, 739.99, 880, 1174.66, 1479.98, 1760, 2349.32];
+    const n = Math.min(notes.length, 3 + step);
+    for (let i = 0; i < n; i++) this.chime(notes[i], 0.075, 3 + step * 0.3, i * 0.085, (i / (n - 1) - 0.5) * 0.9);
+    this.thump(0.3 + step * 0.04, 82);
   }
 
   resonanceUp(level: number): void {

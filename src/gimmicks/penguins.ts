@@ -269,7 +269,7 @@ export class Penguins {
                 const recentEdge = ctx.time - p.lastEdgeTurn < 0.7;
                 if (p.y > 0.6 || p.state === 'air') {
                   ctx.hud.trick('ジャンプ回避', '迷いペンギンを飛び越えた  +0.50', 0.5);
-                  ctx.addResonance(0.5);
+                  ctx.addResonance(0.5, 'dodge');
                   p.charge = Math.min(1, p.charge + 0.3);
                 } else if (recentEdge) {
                   ctx.progress.penguinsDodged++;
@@ -278,7 +278,7 @@ export class Penguins {
                   p.kick(5.5);
                   p.charge = Math.min(1, p.charge + 0.5);
                   ctx.hud.trick('ニアミス・エッジ!', `迷いペンギンを寸前回避 — 共鳴 +${pts.toFixed(2)}`, pts);
-                  ctx.addResonance(pts);
+                  ctx.addResonance(pts, 'dodge');
                   ctx.audio.boost(2);
                   _v.set(p.x, 0.3, p.z);
                   ctx.sparkles.burst(_v, 24, 4, 2, 0.6, 0.14, 1, 0.8, 0.4, 1);

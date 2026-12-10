@@ -1,4 +1,6 @@
-import { GOALS, MISSIONS, RESONANCE } from '../core/config';
+import { skyProgress } from '../core/afterglow';
+import { AFTER, GOALS, MISSIONS, RESONANCE } from '../core/config';
+import { CHARGE_LEVELS, chargeLevel } from '../core/physics';
 import type { Progress } from '../core/context';
 import type { Device } from '../core/input';
 import { keyText } from '../core/touchMath';
@@ -40,10 +42,26 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?:
 }
 
 export interface HudState {
-  /** a five-rotation take-off is possible right now (lights up the quint mission) */
-  quintReady: boolean;
+  /** the special take-off on offer right now: 5 (quint), 6 (sextuple) or 0 — lights up its mission */
+  bigJump: number;
   device: Device;
   progress: Progress;
+  /** flow multiplier in force (1 = none) and the time left to link the next trick, 0..1 */
+  flowMult: number;
+  flowK: number;
+  /**
+   * Edge charge, drawn as an arc beside the skater: `value` 0..1 is what a jump would get right now,
+   * `held` while the edge is being held, `kept` during the short moment a released charge still
+   * counts for a jump. `x`/`y` (px) is her body on screen, `scale` her size there.
+   */
+  charge: { value: number; held: boolean; kept: boolean; x: number; y: number; scale: number };
+}
+
+/** The charge arc: part of a circle of radius CH_R centred CH_CX left of the anchor, CH_HALF either way. */
+const CH_R = 72, CH_CX = 0, CH_HALF = (38 * Math.PI) / 180;
+function chargePoint(k: number, r = CH_R): string {
+  const a = CH_HALF - 2 * CH_HALF * k; // k = 0 at the bottom end, 1 at the top
+  return `${(CH_CX + Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)}`;
 }
 
 export class Hud {
@@ -53,6 +71,18 @@ export class Hud {
   private trickTitle: HTMLElement;
   private trickSub: HTMLElement;
   private trickScore: HTMLElement;
+  private trickFlow: HTMLElement;
+  /** when the flow line of the trick popup was last written (ms) */
+  private flowStamp = -1e9;
+  private flowEl: HTMLElement;
+  private flowFill: HTMLElement;
+  private flowNum: HTMLElement;
+  private flowKey = '';
+  private chargeEl: HTMLElement;
+  private chargeFill: SVGPathElement;
+  private chargeLabel: HTMLElement;
+  private chargeKey = '';
+  private chargeShown = false;
   private toastEl: HTMLElement;
   private hintEl: HTMLElement;
   private meterEl: HTMLElement;
@@ -73,6 +103,9 @@ export class Hud {
   private millEls: HTMLElement[] = [];
   private starNum!: HTMLElement;
   private millNum!: HTMLElement;
+  private consNum: HTMLElement;
+  private consEls: HTMLElement[] = [];
+  private afterEl: HTMLElement;
   private orbEl: HTMLElement;
   private guideEl: HTMLElement;
   private muteBtn: HTMLButtonElement;
@@ -133,6 +166,11 @@ export class Hud {
       const n = el('div', 'notch', bar);
       n.style.left = `${(k / RESONANCE.goal) * 100}%`;
     }
+    // flow (after the awakening): the multiplier and the time left to link the next trick
+    this.flowEl = el('div', 'flow', seal);
+    el('span', 'fl', this.flowEl, '流れ');
+    this.flowFill = el('div', 'ff', el('div', 'fb', this.flowEl));
+    this.flowNum = el('span', 'fx', this.flowEl, '×1.00');
     const row = (cls: string, label: string, svg: string, n: number, into: HTMLElement[]): HTMLElement => {
       const r = el('div', `goal ${cls}`, seal);
       el('span', 'gl', r, label);
@@ -142,12 +180,16 @@ export class Hud {
     };
     this.starNum = row('stars', '星のかけら', STAR_SVG, GOALS.stars, this.starEls);
     this.millNum = row('mills', '風車', MILL_SVG, GOALS.windmills, this.millEls);
+    // once the sky has woken these two rows give way to what the open lake offers
+    this.consNum = row('cons', '星座', STAR_SVG, AFTER.constellations.length, this.consEls);
+    this.afterEl = el('div', 'after', seal);
     this.orbEl = el('div', 'orb', seal, '◯ 封印');
 
     this.trickEl = el('div', 'hud-trick', root);
     this.trickTitle = el('div', 'tt', this.trickEl);
     this.trickSub = el('div', 'ts', this.trickEl);
     this.trickScore = el('div', 'tsc', this.trickEl);
+    this.trickFlow = el('div', 'tf', this.trickEl);
 
     // one box for both messages: free-standing on desktop, a stack between the thumbs on touch
     const msgs = el('div', 'hud-msgs', root);
@@ -158,6 +200,17 @@ export class Hud {
     this.meterLabel = el('span', 'ml', this.meterEl);
     const mb = el('div', 'mb', this.meterEl);
     this.meterFill = el('div', 'mf', mb);
+
+    // edge charge: a small arc beside the skater, with a tick at each level (Lv.1 / Lv.2 / MAX).
+    // It follows her on screen — this is not the bar that used to sit along the bottom edge.
+    const arc = `M ${chargePoint(0)} A ${CH_R} ${CH_R} 0 0 0 ${chargePoint(1)}`;
+    this.chargeEl = el('div', 'hud-charge', root, `<svg viewBox="-90 -90 180 180">
+      <path class="ct" d="${arc}"/>
+      <path class="cf" d="${arc}" pathLength="100"/>
+      ${CHARGE_LEVELS.map((k) => `<path class="ck" d="M ${chargePoint(k, CH_R - 6)} L ${chargePoint(k, CH_R + 6)}"/>`).join('')}
+    </svg><span class="cl"></span>`);
+    this.chargeFill = this.chargeEl.querySelector('.cf')!;
+    this.chargeLabel = this.chargeEl.querySelector('.cl')!;
 
     // the one jump mission currently on offer + progress n/5
     this.missionEl = el('div', 'hud-mission', root);
@@ -184,6 +237,8 @@ export class Hud {
     this.trickTitle.textContent = title;
     this.trickSub.textContent = keyText(sub, this.device);
     this.trickScore.textContent = score !== undefined ? `+${score.toFixed(2)}` : '';
+    // the flow line belongs to this popup only if it was written for the same trick (same frame)
+    if (performance.now() - this.flowStamp > 80) this.trickFlow.textContent = '';
     this.trickEl.classList.remove('show');
     void this.trickEl.offsetWidth;
     this.trickEl.classList.add('show');
@@ -200,10 +255,25 @@ export class Hud {
     this.trickTitle.textContent = title;
     this.trickSub.textContent = keyText(sub, this.device);
     this.trickScore.textContent = '';
+    this.trickFlow.textContent = '';
     this.trickEl.classList.remove('tick');
     void this.trickEl.offsetWidth;
     this.trickEl.classList.add('tick');
     this.trickT = Math.max(this.trickT, 1.6);
+  }
+
+  /** The trick being shown was paid at a flow multiplier: say so under its score. */
+  flowBonus(mult: number, bonus: number): void {
+    this.trickFlow.textContent = `流れ ×${mult.toFixed(2)}  +${bonus.toFixed(2)}`;
+    this.flowStamp = performance.now();
+  }
+
+  /** The flow multiplier went up (`lost` = it ran out). */
+  flowPop(lost = false): void {
+    const e = this.flowEl;
+    e.classList.remove('pop', 'lost');
+    void e.offsetWidth;
+    e.classList.add(lost ? 'lost' : 'pop');
   }
 
   toast(text: string): void {
@@ -232,11 +302,13 @@ export class Hud {
     this.missionHold = 2.2;
   }
 
-  private drawMission(p: Progress, quintReady: boolean): void {
+  private drawMission(p: Progress, bigJump: number): void {
     const total = MISSIONS.length;
     const m = MISSIONS[p.mission];
     const locked = !!m?.awakened && !p.awakened;
-    const key = `${p.mission}|${locked}|${quintReady && !!m?.awakened}|${this.device}`;
+    // a mission lights up while the take-off it asks for (or a bigger one) is armed
+    const ready = !!m?.awakened && !locked && bigJump >= m.rot;
+    const key = `${p.mission}|${locked}|${ready}|${this.device}`;
     if (key === this.missionKey) return;
     const advanced = this.missionKey !== '' && !this.missionKey.startsWith(`${p.mission}|`);
     this.missionKey = key;
@@ -244,17 +316,17 @@ export class Hud {
     e.classList.remove('clear');
     e.classList.toggle('done', !m);
     e.classList.toggle('locked', locked);
-    e.classList.toggle('ready', !!m?.awakened && quintReady);
+    e.classList.toggle('ready', ready);
     if (!m) {
       this.missionNum.textContent = `${total}/${total}`;
       this.missionTitle.textContent = 'すべてのミッションを達成!';
       this.missionCodes.textContent = '';
-      this.missionHow.textContent = '3回転から5回転クイントまで — 氷はあなたのもの';
+      this.missionHow.textContent = '3回転から6回転セクスタプルまで — 氷はあなたのもの';
     } else {
       this.missionNum.textContent = `${p.mission + 1}/${total}`;
       this.missionTitle.textContent = m.title;
       this.missionCodes.textContent = m.codes;
-      this.missionHow.textContent = keyText(locked ? '封印を解いて覚醒すると解禁される' : m.awakened && quintReady ? 'いまなら5回転で踏み切れる — Space!' : m.how, this.device);
+      this.missionHow.textContent = keyText(locked ? '封印を解いて覚醒すると解禁される' : ready ? `いまなら${m.rot}回転で踏み切れる — Space!` : m.how, this.device);
     }
     if (advanced) {
       e.classList.remove('next');
@@ -312,9 +384,31 @@ export class Hud {
       this.meterShown = false;
     }
 
+    // edge charge arc: shown while the edge is held or any charge is in hand
+    const c = s.charge;
+    const chShow = c.held || c.value >= 0.02;
+    if (chShow) {
+      this.chargeEl.style.transform = `translate(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px) scale(${c.scale.toFixed(2)})`;
+      const lv = chargeLevel(c.value);
+      const pct = Math.round(Math.min(1, c.value) * 100);
+      const ck = `${pct}|${lv}|${c.kept}`;
+      if (ck !== this.chargeKey) {
+        this.chargeKey = ck;
+        this.chargeFill.style.strokeDasharray = `${pct} 100`;
+        this.chargeFill.style.opacity = pct < 1 ? '0' : '1';
+        this.chargeEl.dataset.lv = String(lv);
+        this.chargeEl.classList.toggle('kept', c.kept);
+        this.chargeLabel.textContent = lv >= 3 ? 'MAX' : lv > 0 ? `Lv.${lv}` : '';
+      }
+    }
+    if (chShow !== this.chargeShown) {
+      this.chargeShown = chShow;
+      this.chargeEl.classList.toggle('show', chShow);
+    }
+
     // jump mission: keep the cleared stamp up for a moment, then show the next one
     if (this.missionHold > 0) this.missionHold -= dt;
-    if (this.missionHold <= 0) this.drawMission(s.progress, s.quintReady);
+    if (this.missionHold <= 0) this.drawMission(s.progress, s.bigJump);
 
     if (this.lastGuideVisible !== this.guideVisible) {
       this.lastGuideVisible = this.guideVisible;
@@ -338,14 +432,28 @@ export class Hud {
         this.scoreNum.textContent = txt;
       }
     }
-    const barPct = Math.min(1, p.resonance / RESONANCE.goal) * 100;
+    // sealed lake: the bar fills to 30. Woken lake: it fills towards the next step of the sky.
+    const sky = p.awakened ? skyProgress(p.resonance - p.record.awakenScore) : null;
+    const barPct = sky ? Math.round(sky.k * 1000) / 10 : Math.min(1, p.resonance / RESONANCE.goal) * 100;
     if (barPct !== this.lastBarWidth) {
       this.lastBarWidth = barPct;
       this.scoreBar.style.width = `${barPct}%`;
     }
     let mills = 0;
     for (let i = 0; i < p.windmills.length; i++) if (p.windmills[i]) mills++;
-    const key = `${p.stars}|${mills}|${p.sealWeak}|${p.unsealed}|${p.awakened}|${p.level}`;
+    const af = p.after;
+    let cons = 0;
+    for (let i = 0; i < af.constellations.length; i++) if (af.constellations[i]) cons++;
+    const fk = `${s.flowMult.toFixed(2)}|${Math.round(s.flowK * 100)}`;
+    if (fk !== this.flowKey) {
+      this.flowKey = fk;
+      this.flowNum.textContent = `×${s.flowMult.toFixed(2)}`;
+      this.flowFill.style.width = `${Math.round(s.flowK * 100)}%`;
+      this.flowEl.classList.toggle('on', s.flowK > 0);
+      this.flowEl.classList.toggle('hot', s.flowMult > 1);
+      this.flowEl.classList.toggle('max', s.flowMult >= AFTER.flow.max);
+    }
+    const key = `${p.stars}|${mills}|${p.sealWeak}|${p.unsealed}|${p.awakened}|${p.level}|${cons}|${af.starsCaught}|${af.whaleSongs}|${af.laneBest}|${sky ? `${sky.step}|${sky.toNext.toFixed(1)}` : ''}`;
     if (key !== this.key) {
       this.key = key;
       const light = (els: HTMLElement[], n: number) => {
@@ -359,13 +467,22 @@ export class Hud {
       };
       light(this.starEls, p.stars);
       light(this.millEls, mills);
+      light(this.consEls, cons);
+      this.consNum.textContent = `${cons}/${af.constellations.length}`;
+      this.consNum.classList.toggle('done', cons >= af.constellations.length);
+      this.afterEl.innerHTML = `<span>流れ星 ${af.starsCaught}</span><span>鯨の歌 ${af.whaleSongs}</span><span>道 ${af.laneBest} m</span>`;
       this.starNum.textContent = `${p.stars}/${GOALS.stars}`;
       this.millNum.textContent = `${mills}/${GOALS.windmills}`;
       this.starNum.classList.toggle('done', p.stars >= GOALS.stars);
       this.millNum.classList.toggle('done', mills >= GOALS.windmills);
       this.scoreEl.parentElement!.classList.toggle('awake', p.awakened);
       this.scoreEl.parentElement!.dataset.level = String(p.level);
-      this.orbEl.textContent = p.awakened ? '✺ 覚醒' : p.unsealed ? '✺ 解放' : p.sealWeak ? '◎ 封印が弱まった — 円で囲め' : '◯ 星のオーブは封印されている';
+      if (sky) {
+        // how far the sky has woken, and what the next step still asks for
+        const name = sky.step ? AFTER.sky[sky.step - 1].name : '覚醒';
+        this.orbEl.innerHTML = `<span>✺ ${name}</span>${sky.toNext > 0 ? `<span>次の空まで ${sky.toNext.toFixed(1)}</span>` : ''}`;
+      } else this.orbEl.textContent = p.unsealed ? '✺ 解放' : p.sealWeak ? '◎ 封印が弱まった — 円で囲め' : '◯ 星のオーブは封印されている';
+      this.orbEl.classList.toggle('full', !!sky && sky.toNext <= 0);
       this.orbEl.classList.toggle('ready', p.sealWeak && !p.unsealed);
     }
   }

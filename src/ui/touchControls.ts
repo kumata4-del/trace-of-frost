@@ -87,9 +87,11 @@ export class TouchControls implements TouchSource {
     return out;
   }
 
-  /** Light the jump button while a five-rotation take-off is on offer. */
-  setQuint(on: boolean): void {
-    this.btnEls.jump.classList.toggle('quint', on);
+  /** Light the jump button while a five- or six-rotation take-off is on offer (0 = neither). */
+  setBigJump(rot: number): void {
+    const c = this.btnEls.jump.classList;
+    c.toggle('quint', rot === 5);
+    c.toggle('sext', rot >= 6);
   }
 
   release(): void {

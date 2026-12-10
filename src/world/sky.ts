@@ -18,6 +18,8 @@ export class Sky {
         uFog: { value: new Color('#e3e9ec') },
         uAwake: { value: 0 },
         uTime: { value: 0 },
+        uRiver: { value: 0 }, // 0..1 — the river of stars (second step of the waking sky)
+        uFull: { value: 0 }, // 0..1 — every star out (last step)
       },
       side: BackSide,
       depthWrite: false,
@@ -32,7 +34,7 @@ export class Sky {
       `,
       fragmentShader: /* glsl */ `
         uniform vec3 uFog;
-        uniform float uAwake, uTime;
+        uniform float uAwake, uTime, uRiver, uFull;
         varying vec3 vDir;
         float h21(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
         void main() {
@@ -45,9 +47,20 @@ export class Sky {
           // stars
           vec2 sp = vec2(atan(vDir.z, vDir.x) * 120.0, y * 240.0);
           vec2 cell = floor(sp);
-          float st = step(0.985, h21(cell)) * smoothstep(0.12, 0.4, y);
+          // (a cell is twice as wide as it is tall: squeeze it so the star comes out round)
+          float round1 = 1.0 - smoothstep(0.2, 0.5, length((fract(sp) - 0.5) * vec2(2.0, 1.0)));
+          float st = step(0.985 - 0.008 * uRiver - 0.006 * uFull, h21(cell)) * smoothstep(0.12, 0.4, y) * mix(1.0, round1 * 1.4, max(uRiver, uFull));
           st *= 0.6 + 0.4 * sin(uTime * 2.0 + h21(cell + 3.1) * 40.0);
-          dusk += vec3(st) * 0.9;
+          dusk += vec3(st) * (0.9 + 0.7 * uFull);
+          // the river of stars: a soft band of star dust arching over the lake
+          float bd = dot(vDir, normalize(vec3(0.42, 0.50, -0.76)));
+          float band = exp(-bd * bd * 16.0) * smoothstep(0.04, 0.3, y);
+          vec2 dq = vec2(atan(vDir.z, vDir.x) * 300.0, y * 600.0);
+          vec2 dc = floor(dq);
+          float dust = step(0.90, h21(dc + 17.0)) * (0.5 + 0.5 * sin(uTime * 1.3 + h21(dc) * 30.0))
+            * (1.0 - smoothstep(0.2, 0.5, length((fract(dq) - 0.5) * vec2(2.0, 1.0))));
+          float haze = 0.6 + 0.4 * sin(vDir.x * 9.0 + vDir.z * 7.0) * sin(vDir.z * 13.0 - vDir.y * 5.0);
+          dusk += (vec3(0.80, 0.90, 1.0) * dust * 0.6 + vec3(0.34, 0.40, 0.72) * haze * 0.30) * band * uRiver * (1.0 + 0.5 * uFull);
           vec3 col = mix(uFog, dusk, uAwake);
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
@@ -64,22 +77,33 @@ export class Sky {
 /**
  * Aurora curtains: folded ribbons with a vertical ray texture, additive.
  * A mirrored copy below the ice lets the aurora shimmer in the reflections.
+ *
+ * Five curtains stand from the awakening on. As the sky keeps waking (AFTER.sky) more join:
+ * the "veil" hangs low and close, so its rays reach far across the mirror of the ice (step 1),
+ * and the violet "crown" rises over the lake (step 3). From the play camera the sky itself is
+ * mostly out of frame — what the skater sees of all this is the reflection.
  */
+type CurtainKind = 'base' | 'veil' | 'crown';
+const CURTAINS: CurtainKind[] = ['base', 'base', 'base', 'base', 'base', 'veil', 'veil', 'veil', 'crown', 'crown', 'crown'];
+
 export class Aurora {
   readonly group = new Group();
   readonly mirror = new Group();
-  private mats: ShaderMaterial[] = [];
+  private mats: { mat: ShaderMaterial; kind: CurtainKind; mirrored: boolean }[] = [];
+  private rich = 0;
+  private pulse = 0;
 
   constructor() {
     const rnd = mulberry32(808);
     this.mirror.scale.y = -1;
-    const curtains = 5;
-    for (let i = 0; i < curtains; i++) {
+    const count = { base: 0, veil: 0, crown: 0 };
+    for (const kind of CURTAINS) {
+      const i = count[kind]++;
       const len = 160 + rnd() * 90;
       const geo = new PlaneGeometry(len, 1, 160, 1);
       // bend into an arc around the lake
-      const R = 120 + rnd() * 60;
-      const a0 = (i / curtains) * TAU + rnd() * 0.5;
+      const R = kind === 'base' ? 120 + rnd() * 60 : kind === 'veil' ? 104 + rnd() * 14 : 132 + rnd() * 26;
+      const a0 = kind === 'base' ? (i / 5) * TAU + rnd() * 0.5 : (i / 3) * TAU + (kind === 'veil' ? 0.9 : 2.0) + rnd() * 0.5;
       const pos = geo.attributes.position;
       for (let k = 0; k < pos.count; k++) {
         const u = pos.getX(k) / len; // -0.5..0.5
@@ -93,8 +117,9 @@ export class Aurora {
           uTime: { value: 0 },
           uA: { value: 0 },
           uSeed: { value: rnd() * 100 },
-          uBase: { value: 30 + rnd() * 14 },
-          uHeight: { value: 42 + rnd() * 30 },
+          uBase: { value: kind === 'base' ? 30 + rnd() * 14 : kind === 'veil' ? 16 + rnd() * 6 : 34 + rnd() * 10 },
+          uHeight: { value: kind === 'base' ? 42 + rnd() * 30 : kind === 'veil' ? 50 + rnd() * 20 : 78 + rnd() * 30 },
+          uViolet: { value: kind === 'crown' ? 1 : 0 },
         },
         transparent: true,
         depthWrite: false,
@@ -119,7 +144,7 @@ export class Aurora {
           }
         `,
         fragmentShader: /* glsl */ `
-          uniform float uTime, uA, uSeed;
+          uniform float uTime, uA, uSeed, uViolet;
           varying vec2 vUv;
           float h11(float x) { return fract(sin(x * 91.7) * 43758.5); }
           float n1(float x) { float i = floor(x); float f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h11(i), h11(i + 1.0), f); }
@@ -136,19 +161,21 @@ export class Aurora {
             vec3 violet = vec3(0.75, 0.35, 0.95);
             vec3 col = mix(green, teal, smoothstep(0.2, 0.6, y + 0.15 * sin(vUv.x * 12.0 + uTime * 0.3)));
             col = mix(col, violet, smoothstep(0.55, 0.95, y));
+            // the crown: violet from the foot, rose towards the top
+            col = mix(col, mix(vec3(0.62, 0.34, 1.0), vec3(1.0, 0.45, 0.75), y), uViolet);
             col += vec3(1.0, 0.85, 0.45) * smoothstep(0.6, 1.0, rays) * 0.25 * (1.0 - y);
             float a = (0.25 + 0.75 * rays) * fade * ends * uA;
             gl_FragColor = vec4(col * a, 1.0);
           }
         `,
       });
-      this.mats.push(mat);
+      this.mats.push({ mat, kind, mirrored: false });
       const m = new Mesh(geo, mat);
       m.frustumCulled = false;
       m.renderOrder = 18;
       this.group.add(m);
       const mm = new Mesh(geo, mat.clone());
-      this.mats.push(mm.material as ShaderMaterial);
+      this.mats.push({ mat: mm.material as ShaderMaterial, kind, mirrored: true });
       mm.frustumCulled = false;
       mm.renderOrder = 4;
       this.mirror.add(mm);
@@ -157,15 +184,32 @@ export class Aurora {
     this.mirror.visible = false;
   }
 
+  /**
+   * How far the sky has woken since the awakening: `step` 0..4 (eased, see AFTER.sky)
+   * and `pulse` 0..1, the surge at the moment a step is reached.
+   */
+  setRich(step: number, pulse: number): void {
+    this.rich = step;
+    this.pulse = pulse;
+  }
+
   update(time: number, k: number): void {
     const on = k > 0.001;
     this.group.visible = on;
     this.mirror.visible = on;
     if (!on) return;
-    for (let i = 0; i < this.mats.length; i++) {
-      const m = this.mats[i];
-      m.uniforms.uTime.value = time;
-      m.uniforms.uA.value = k * (i % 2 ? 0.55 : 1.0); // odd entries are the mirrored copies
+    const s1 = Math.min(1, Math.max(0, this.rich)), s3 = Math.min(1, Math.max(0, this.rich - 2)), s4 = Math.min(1, Math.max(0, this.rich - 3));
+    const breath = 1 + 0.18 * s4 * Math.sin(time * 0.9) + 0.5 * this.pulse;
+    for (const { mat, kind, mirrored } of this.mats) {
+      const u = mat.uniforms;
+      u.uTime.value = time;
+      // In the sky the curtains overlap to near white already, so the new ones stay gentle there;
+      // in the mirror they are what the skater sees, and the whole reflection deepens step by step.
+      let a: number;
+      if (kind === 'base') a = mirrored ? 0.55 + 0.25 * s1 + 0.15 * s4 : 1;
+      else if (kind === 'veil') a = s1 * (mirrored ? 1.0 : 0.45);
+      else a = s3 * (mirrored ? 1.1 : 0.55);
+      u.uA.value = k * a * breath;
     }
   }
 }

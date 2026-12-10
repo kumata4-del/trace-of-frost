@@ -78,9 +78,9 @@ describe('Regression Property-Based Tests for Previously Fixed Bugs', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Bug 2: Air rotation angle, judged rotations (3/4/5 quint), and 5-stage mission match
+  // Bug 2: Air rotation angle, judged rotations (3/4/5 quint/6 sextuple), and sequential mission match
   // -------------------------------------------------------------------------
-  it('keeps air rotation angle, judged rotation count, takeoff target, and 5-stage mission judgement strictly consistent', () => {
+  it('keeps air rotation angle, judged rotation count, takeoff target, and sequential mission judgement strictly consistent', () => {
     fc.assert(
       fc.property(
         fc.double({ min: 0, max: 22, noNaN: true }), // speed
@@ -107,6 +107,16 @@ describe('Regression Property-Based Tests for Previously Fixed Bugs', () => {
             expect(awakened).toBe(true);
             expect(backward).toBe(true);
             expect(launch.rot).toBe(5);
+            expect(launch.sext).toBe(false);
+          }
+          // six rotations: only with the GOE boost and the tailwind together, never by airtime alone
+          expect(launch.rot === 6).toBe(launch.sext);
+          if (launch.sext) {
+            expect(awakened).toBe(true);
+            expect(backward).toBe(true);
+            expect(charge).toBeGreaterThanOrEqual(0.95);
+            expect(goeBoostT).toBeGreaterThan(0);
+            expect(tailwind).toBeGreaterThan(0.5);
           }
 
           // Simulate full flight with variable frame rates until touchdown
@@ -141,7 +151,7 @@ describe('Regression Property-Based Tests for Previously Fixed Bugs', () => {
           expect(lastAirRot).toBe(launch.rot);
           expect(Number.isFinite(JUMPS[launch.type].base[judged])).toBe(true);
 
-          // Check consistency against all 5 sequential missions
+          // Check consistency against every sequential mission
           for (let mi = 0; mi < MISSIONS.length; mi++) {
             const m = MISSIONS[mi];
             const mj = judgeMission(mi, awakened, launch.type, judged);
@@ -289,7 +299,7 @@ describe('Regression Property-Based Tests for Previously Fixed Bugs', () => {
     );
   });
 
-  // Explicit check that all 5 jump types/rotations in catalog have finite base values
+  // Explicit check that every jump type/rotation in the catalog has a finite base value
   it('guarantees JUMPS base table is defined for every valid rotation count', () => {
     const types: JumpType[] = ['A', 'T', 'Lz'];
     for (const t of types) {

@@ -1,14 +1,16 @@
 import './style.css';
 import {
   ACESFilmicToneMapping, CircleGeometry, Color, DirectionalLight, Fog, HemisphereLight, Mesh, PCFShadowMap,
-  PerspectiveCamera, PointLight, Scene, ShadowMaterial, SRGBColorSpace, Timer, Vector3, WebGLRenderer,
+  PerspectiveCamera, PointLight, Scene, ShadowMaterial, SRGBColorSpace, Timer, Vector3, type Vector4, WebGLRenderer,
 } from 'three';
 import { installRadialFog, setFogParams } from './render/fog';
 
 installRadialFog(); // must run before any material compiles
 
 import { AudioEngine } from './core/audio';
-import { RESONANCE, WORLD } from './core/config';
+import { type FlowKind, flowMult, linkFlow, newFlow, skyProgress, tickFlow } from './core/afterglow';
+import { AFTER, RESONANCE, WORLD } from './core/config';
+import { type Best, loadBest, mergeBest, saveBest } from './core/records';
 import type { Ctx, Progress } from './core/context';
 import { Events } from './core/events';
 import { type Device, Input, isTouchDevice } from './core/input';
@@ -17,10 +19,15 @@ import { clamp, damp, dampAngle, lerp, smoothstep } from './core/utils';
 import { Arches } from './gimmicks/arches';
 import { Missions } from './gimmicks/missions';
 import { RimClear } from './gimmicks/rimClear';
+import { AuroraLanes } from './gimmicks/auroraLanes';
+import { WindStreaks } from './gimmicks/windStreaks';
 import { Awakening } from './gimmicks/awakening';
 import { Birds } from './gimmicks/birds';
 import { Compulsory } from './gimmicks/compulsory';
+import { Constellations } from './gimmicks/constellations';
 import { Shockwaves } from './gimmicks/effects';
+import { ShootingStars } from './gimmicks/shootingStars';
+import { WhaleSong } from './gimmicks/whaleSong';
 import { FogClumps } from './gimmicks/fogClumps';
 import { Orb } from './gimmicks/orb';
 import { Penguins } from './gimmicks/penguins';
@@ -112,6 +119,11 @@ class Game {
   private compulsory: Compulsory;
   private birds: Birds;
   private shock: Shockwaves;
+  private constellations: Constellations;
+  private lanes: AuroraLanes;
+  private wind: WindStreaks;
+  private shootingStars: ShootingStars;
+  private whaleSong: WhaleSong;
   private awakening: Awakening;
   private hemi: HemisphereLight;
   private sun: DirectionalLight;
@@ -249,8 +261,12 @@ class Game {
       mission: 0,
       unsealed: false,
       awakened: false,
+      after: {
+        constellations: AFTER.constellations.map(() => false), starsCaught: 0, whaleSongs: 0, laneBest: 0, laneLaps: 0, showerUntil: 0,
+        skyStep: 0, flowBest: 1, consTimes: AFTER.constellations.map(() => 0),
+      },
       record: {
-        bestName: '', bestScore: 0, jumps: 0, goes: 0, quints: 0, dodges: 0, unsealTime: 0, awakenScore: 0, path: [], ritual: [],
+        bestName: '', bestScore: 0, jumps: 0, goes: 0, quints: 0, sexts: 0, dodges: 0, unsealTime: 0, awakenScore: 0, path: [], ritual: [],
       },
     };
 
@@ -273,7 +289,8 @@ class Game {
       expanded: false,
       shake: (a) => (this.shakeAmt = Math.max(this.shakeAmt, a)),
       flash: (s) => (this.flashV = Math.max(this.flashV, s)),
-      addResonance: (pts) => this.addResonance(pts),
+      addResonance: (pts, kind) => this.addResonance(pts, kind),
+      link: (kind) => void this.linkFlow(kind),
       slowmo: (scale, seconds) => {
         this.slowScale = scale;
         this.slowT = seconds;
@@ -305,22 +322,35 @@ class Game {
     this.birds = new Birds(this.ctx);
     this.shock = new Shockwaves(this.scene);
     this.awakening = new Awakening(this.ctx, this.cloudWall, this.aurora, this.whale);
+    this.lanes = new AuroraLanes(this.ctx);
+    this.wind = new WindStreaks(this.ctx);
+    this.constellations = new Constellations(this.ctx);
+    this.shootingStars = new ShootingStars(this.ctx);
+    this.whaleSong = new WhaleSong(this.ctx, this.whale);
 
     this.events.on('land', (e) => {
       const awake = this.ctx.progress.awakened;
-      if (e.rotations >= 2) this.shock.spawn(e.x, e.z, 3 + e.rotations * 1.6 + (e.rotations === 5 ? 8 : 0), e.rotations, awake);
-      if (e.rotations === 5) {
+      if (e.rotations >= 2) this.shock.spawn(e.x, e.z, 3 + e.rotations * 1.6 + (e.rotations >= 5 ? 8 : 0), e.rotations, awake);
+      if (e.rotations >= 5) {
+        const six = e.rotations >= 6;
         this.ctx.hitstop(1);
-        this.shock.spawn(e.x, e.z, 22, 5, awake);
+        this.shock.spawn(e.x, e.z, six ? 30 : 22, e.rotations, awake);
         _v.set(e.x, 0.3, e.z);
-        this.sparkles.burst(_v, 90, 9, 5, 1.6, 0.2, 0.6, 1, 0.8, 1);
+        this.sparkles.burst(_v, six ? 120 : 90, six ? 11 : 9, 5, 1.6, 0.2, 0.6, 1, 0.8, 1);
+        if (six) this.sparkles.burst(_v, 70, 7, 8, 2, 0.18, 0.78, 0.6, 1, 1);
       }
     });
 
     this.notebook = new Notebook(document.getElementById('app')!, () => ({
       progress: this.ctx.progress, px: this.player.x, pz: this.player.z, heading: this.player.heading, expanded: this.ctx.expanded, device: this.input.device,
+      best: this.best,
     }));
-    this.hudState = { quintReady: false, device: this.input.device, progress };
+    this.hudState = { bigJump: 0, device: this.input.device, progress, flowMult: 1, flowK: 0, charge: { value: 0, held: false, kept: false, x: 0, y: 0, scale: 1 } };
+    // keep the personal bests if the page is closed or put away mid-run
+    window.addEventListener('pagehide', () => this.syncBest());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.syncBest();
+    });
     this.hud.onBook = () => this.toggleBook();
     this.hud.onMute = () => this.toggleMute();
     this.input.onFirstGesture = () => this.start();
@@ -369,14 +399,32 @@ class Game {
   }
 
   private toggleBook(): void {
+    this.syncBest(); // the notebook shows the records as they stand right now
     this.notebook.toggle();
     if (this.notebook.open) this.hud.guideVisible = false;
   }
 
-  private addResonance(pts: number): void {
+  private addResonance(pts: number, kind?: FlowKind): void {
     const p = this.ctx.progress;
-    p.resonance += pts;
+    let gain = pts;
+    if (kind && p.awakened) {
+      const mult = this.linkFlow(kind);
+      if (mult > 1) {
+        gain = pts * mult;
+        this.hud.flowBonus(mult, gain - pts);
+      }
+    }
+    p.resonance += gain;
     this.hud.pulseScore();
+    // the sky keeps waking with what is earned on the open lake (announced a beat later: see step())
+    if (p.awakened) {
+      const reached = skyProgress(p.resonance - p.record.awakenScore).step;
+      while (p.after.skyStep < reached) {
+        p.after.skyStep++;
+        if (!this.skyQueue.length) this.skyHold = 1.3;
+        this.skyQueue.push(p.after.skyStep);
+      }
+    }
     const lvl = p.resonance >= RESONANCE.goal ? 3 : p.resonance >= RESONANCE.vivid ? 2 : p.resonance >= RESONANCE.melody ? 1 : 0;
     while (p.level < lvl) {
       p.level++;
@@ -390,6 +438,98 @@ class Game {
       } else if (p.level === 3) {
         this.hud.toast('共鳴 30 — 氷全体が歌いはじめた');
       }
+    }
+  }
+
+  /**
+   * A trick of `kind` on the woken lake: carry the flow on (a different kind in time
+   * raises the multiplier). Returns the multiplier now in force.
+   */
+  private linkFlow(kind: FlowKind): number {
+    const ctx = this.ctx, pr = ctx.progress, p = this.player;
+    if (!pr.awakened) return 1;
+    const ev = linkFlow(this.flow, kind);
+    const mult = flowMult(this.flow.chain);
+    if (ev !== 'rise') return mult;
+    pr.after.flowBest = Math.max(pr.after.flowBest, mult);
+    this.hud.flowPop();
+    this.audio.chime(783.99 * Math.pow(1.0595, this.flow.chain * 1.5), 0.06, 1.3);
+    _v.set(p.x, 0.5 + p.y, p.z);
+    this.sparkles.burst(_v, 10 + this.flow.chain * 3, 3, 4, 0.9, 0.14, 0.5, 1, 0.85, 1.5);
+    if (mult >= AFTER.flow.max) {
+      // milestone: the flow at its height — hit-stop + shake + particles + sound + a word on the HUD
+      ctx.hitstop(0.4);
+      this.sparkles.burst(_v, 50, 6, 7, 1.4, 0.17, 1, 0.86, 0.5, 1.5);
+      [1046.5, 1318.5, 1567.98].forEach((f, i) => this.audio.chime(f, 0.07, 2, 0.05 + i * 0.07));
+      this.hud.toast(`流れ ×${mult.toFixed(2)} — 最高潮!  別の技をつなぎつづければ保てる`);
+    } else if (!this.flowTaught) {
+      this.flowTaught = true;
+      this.hud.toast(`流れ ×${mult.toFixed(2)} — 別の技につなぐたびに共鳴の倍率が上がる (${AFTER.flow.window}秒以内)`);
+    }
+    return mult;
+  }
+
+  /** The sky wakes one step further (see AFTER.sky): what is seen and heard changes from here on. */
+  private skyUp(step: number): void {
+    const ctx = this.ctx, p = this.player;
+    const def = AFTER.sky[step - 1];
+    this.skyShown = step;
+    this.skyPulse = 1;
+    this.audio.setSkyStep(step);
+    this.hud.trick(`空の目覚め ${step} / ${AFTER.sky.length}`, `${def.name} — ${def.what}`);
+    // milestone: hit-stop + shake + particles + sound
+    ctx.hitstop(0.6 + step * 0.1);
+    ctx.flash(0.16 + step * 0.05);
+    this.audio.skyUp(step);
+    // light rising off the ice all around her, aurora and star gold
+    const n = 18 + step * 6;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, r = 3 + (i % 3) * 2.5;
+      _v.set(p.x + Math.cos(a) * r, 0.2, p.z + Math.sin(a) * r);
+      if (i % 2) this.sparkles.burst(_v, 5, 1.2, 9, 2, 0.17, 0.5, 1, 0.85, 0.6);
+      else this.sparkles.burst(_v, 5, 1.2, 8, 2.2, 0.16, 1, 0.86, 0.5, 0.6);
+    }
+  }
+
+  /** This visit so far, in the shape of the stored record. */
+  private runBest(): Best {
+    const pr = this.ctx.progress, a = pr.after;
+    return {
+      resonance: Math.round(pr.resonance * 100) / 100,
+      sky: a.skyStep,
+      flow: a.flowBest > 1 ? a.flowBest : 0,
+      jumpScore: Math.round(pr.record.bestScore * 100) / 100,
+      jumpName: pr.record.bestName,
+      lane: a.laneBest,
+      stars: a.starsCaught,
+      unseal: pr.unsealed ? Math.round(pr.record.unsealTime * 10) / 10 : 0,
+      cons: a.consTimes.map((t) => Math.round(t * 10) / 10),
+    };
+  }
+
+  /** Fold this visit into the stored personal bests; a record from an earlier visit that falls is announced once. */
+  private syncBest(): void {
+    const { best, improved } = mergeBest(this.best, this.runBest());
+    if (!improved.length) return;
+    Object.assign(this.best, best); // the notebook holds on to this object
+    saveBest(this.best);
+    const was = this.bestBefore;
+    for (const k of improved) {
+      if (this.bestTold.has(k)) continue;
+      let text = '';
+      if (k === 'resonance' && was.resonance > 0) text = `共鳴 ${was.resonance.toFixed(2)} を超えた`;
+      else if (k === 'flow' && was.flow > 0) text = `流れ ×${best.flow.toFixed(2)}`;
+      else if (k === 'jumpScore' && was.jumpScore > 0) text = `ベストジャンプ ${best.jumpName}  ${best.jumpScore.toFixed(2)}`;
+      else if (k === 'lane' && was.lane > 0) text = `オーロラの道 ${best.lane} m`;
+      else if (k === 'stars' && was.stars > 0) text = `流れ星 ${best.stars} 個`;
+      else if (k === 'unseal' && was.unseal > 0) text = `凍てつく空が目を覚ますまで ${Math.floor(best.unseal / 60)}分${String(Math.floor(best.unseal % 60)).padStart(2, '0')}秒`;
+      else if (k.startsWith('cons')) {
+        const i = Number(k.slice(4));
+        if (was.cons[i] > 0) text = `${AFTER.constellations[i].name} ${best.cons[i].toFixed(1)} 秒`;
+      }
+      if (!text) continue;
+      this.bestTold.add(k);
+      this.bestQueue.push(`自己ベスト更新 — ${text}`);
     }
   }
 
@@ -462,6 +602,40 @@ class Game {
     this.shock.update(dt);
     this.awakening.update(dt);
     this.rimClear.update(dt, ctx);
+    this.lanes.update(dt, ctx);
+    this.wind.update(dt, ctx);
+    this.constellations.update(dt, ctx);
+    this.shootingStars.update(dt, ctx);
+    this.whaleSong.update(dt, ctx);
+
+    // flow: the time to link the next trick runs down (game time: a hit-stop does not eat it)
+    if (tickFlow(this.flow, dt)) {
+      this.hud.flowPop(true);
+      this.audio.chime(392, 0.04, 1.2);
+    }
+    this.hudState.flowMult = flowMult(this.flow.chain);
+    this.hudState.flowK = this.flow.t / AFTER.flow.window;
+    // a new step of the sky is announced a beat after the trick that earned it, so both can be read
+    if (this.skyQueue.length) {
+      this.skyHold -= dt;
+      if (this.skyHold <= 0) {
+        this.skyUp(this.skyQueue.shift()!);
+        this.skyHold = 2.8;
+      }
+    }
+    // personal bests: saved as they fall, announced one at a time
+    this.bestT -= realDt;
+    if (this.bestT <= 0) {
+      this.bestT = 2;
+      this.syncBest();
+    }
+    this.bestSayT -= realDt;
+    if (this.bestQueue.length && this.bestSayT <= 0) {
+      this.bestSayT = 4.4;
+      this.hud.toast(this.bestQueue.shift()!);
+      this.audio.chime(1318.5, 0.06, 1.8);
+      this.audio.chime(1760, 0.05, 2, 0.1);
+    }
     // the wall's light comes up as the old shore melts
     this.boundary.update(this.time, smoothstep(1.0, 3.4, this.rimClear.time));
     this.whale.update(dt, this.time, p.x, p.z, p.vx, p.vz);
@@ -486,8 +660,26 @@ class Game {
     this.snow.update(this.time, this.camTarget.x, this.camTarget.z, this.shavings.material.uniforms.uScale.value);
     ctx.mirror.update();
     this.audio.update(p.speed, p.slip, p.grounded, p.state === 'spin' ? p.spinRate : 0, p.visualYaw, p.brake);
-    this.hudState.quintReady = p.quintReady(ctx);
-    this.touch.setQuint(this.hudState.quintReady);
+    // edge-charge arc: beside her body on screen, sized with her (the camera has just been placed)
+    const ch = this.hudState.charge;
+    ch.value = p.jumpCharge(ctx.time);
+    ch.held = p.drift;
+    ch.kept = !p.drift && ch.value > p.charge + 1e-6;
+    if (ch.held || ch.value >= 0.02) {
+      this.camera.updateMatrixWorld();
+      const w = window.innerWidth, h = window.innerHeight;
+      _v.set(p.x, p.y + 1.75, p.z).project(this.camera);
+      const top = (0.5 - _v.y * 0.5) * h;
+      _v.set(p.x, p.y, p.z).project(this.camera);
+      const foot = (0.5 - _v.y * 0.5) * h;
+      _v.set(p.x, p.y + 1.1, p.z).project(this.camera);
+      ch.x = (_v.x * 0.5 + 0.5) * w;
+      ch.y = (0.5 - _v.y * 0.5) * h;
+      // sized with her, but never so small that the ticks cannot be read (a phone gets a smaller floor)
+      ch.scale = clamp(Math.abs(foot - top) / 110, clamp(Math.min(w, h) / 620, 0.68, 1), 1.5);
+    }
+    this.hudState.bigJump = p.sextReady(ctx) ? 6 : p.quintReady(ctx) ? 5 : 0;
+    this.touch.setBigJump(this.hudState.bigJump);
     this.hudState.device = this.input.device;
     this.hud.update(realDt, this.hudState);
 
@@ -514,6 +706,23 @@ class Game {
     }
   }
   private guideHidden = false;
+  // ---- the score on the woken lake: flow, the waking sky, personal bests
+  private flow = newFlow();
+  private flowTaught = false;
+  /** sky steps reached but not yet announced, and the pause before the next announcement */
+  private skyQueue: number[] = [];
+  private skyHold = 0;
+  /** the step the sky is drawn at (follows the announcements), its eased value and the surge */
+  private skyShown = 0;
+  private skyK = 0;
+  private skyPulse = 0;
+  private best: Best = loadBest();
+  /** the records as they stood when this visit began — only beating one of these is news */
+  private bestBefore: Best = { ...this.best, cons: this.best.cons.slice() };
+  private bestTold = new Set<string>();
+  private bestQueue: string[] = [];
+  private bestT = 2;
+  private bestSayT = 0;
 
   /** Blue-hour → aurora-night palette, fog tint, the heroine's lantern and the light pools on the ice. */
   private atmosphere(dt: number): void {
@@ -524,7 +733,12 @@ class Game {
 
     this.hemi.color.copy(BASE.hemiSky).lerp(TW.hemiSky, aw);
     this.hemi.groundColor.copy(BASE.hemiGround).lerp(TW.hemiGround, aw);
-    this.hemi.intensity = lerp(1.5, 1.2, aw) + this.unsealK * 0.1;
+    // how far the sky has woken (0..4, eased) and the surge at the moment a step is reached
+    this.skyK = damp(this.skyK, this.skyShown, 0.7, dt);
+    this.skyPulse = damp(this.skyPulse, 0, 1.1, dt);
+    const sk = this.skyK;
+    this.aurora.setRich(sk, this.skyPulse);
+    this.hemi.intensity = lerp(1.5, 1.2, aw) + this.unsealK * 0.1 + (sk * 0.035 + this.skyPulse * 0.25) * aw;
     this.sun.color.copy(BASE.sun).lerp(TW.sun, aw);
     this.sun.intensity = lerp(3.2, 2.2, aw);
     this.fogCol.copy(PAL.fog).lerp(BASE.unsealFog, this.unsealK * 0.5 * (1 - aw)).lerp(TW.fog, aw);
@@ -534,6 +748,8 @@ class Game {
     this.sky.material.uniforms.uFog.value.copy(this.fogCol);
     this.sky.material.uniforms.uAwake.value = aw;
     this.sky.material.uniforms.uTime.value = this.time;
+    this.sky.material.uniforms.uRiver.value = clamp(sk - 1, 0, 1);
+    this.sky.material.uniforms.uFull.value = clamp(sk - 3, 0, 1);
     this.sky.mesh.position.copy(this.camera.position);
 
     const iu = this.ice.material.uniforms;
@@ -542,7 +758,9 @@ class Game {
     (iu.uSunColor.value as Color).copy(this.sun.color);
     iu.uAurora.value = smoothstep(1.5, 6.5, this.awakening.t) * (this.awakening.active ? 1 : 0);
     iu.uAwake.value = aw;
-    this.trailGlow = damp(this.trailGlow, ctx.progress.awakened ? 1 : ctx.progress.level >= 1 ? 0.4 : 0, 1.5, dt);
+    (iu.uSky.value as Vector4).set(clamp(sk, 0, 1), clamp(sk - 1, 0, 1), clamp(sk - 2, 0, 1), clamp(sk - 3, 0, 1));
+    iu.uSkyPulse.value = this.skyPulse;
+    this.trailGlow = damp(this.trailGlow, ctx.progress.awakened ? 1 + 0.35 * clamp(sk - 2, 0, 1) : ctx.progress.level >= 1 ? 0.4 : 0, 1.5, dt);
     iu.uTrailGlow.value = this.trailGlow;
     this.clarity = damp(this.clarity, ctx.progress.level >= 2 ? 1 : 0, 1.2, dt);
     iu.uClarity.value = this.clarity;
@@ -563,6 +781,9 @@ class Game {
     this.orb.applyLights(this.ice);
     this.windmills.applyLights(this.ice, this.time);
     this.ice.setLight(6, this.whale.lightX, this.whale.lightZ, this.whale.glow * 0.75, 10, WHALE_LIGHT_COL);
+    this.constellations.applyLights(this.ice, this.time);
+    this.shootingStars.applyLights(this.ice);
+    this.whaleSong.applyLights(this.ice);
   }
 
   private updateCamera(dt: number): void {

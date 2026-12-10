@@ -70,6 +70,8 @@ export class Whale {
   z = -40;
   yaw = 0;
   speed = 3;
+  /** 0..1 — how far it has left the skater's flank to swim right beneath her (see WhaleSong) */
+  invite = 0;
   private k = 0;
   private orbit = 0;
   private swim = 0;
@@ -160,12 +162,14 @@ export class Whale {
       // swim alongside: just off the skater's flank, slightly ahead
       const fx = pvx / ps, fz = pvz / ps;
       const side = Math.sin(time * 0.05) > 0 ? 1 : -1;
-      tx = px + fx * 4 - fz * 7.5 * side;
-      tz = pz + fz * 4 + fx * 7.5 * side;
+      const off = 7.5 * (1 - this.invite), lead = 4 - 2.5 * this.invite;
+      tx = px + fx * lead - fz * off * side;
+      tz = pz + fz * lead + fx * off * side;
     } else {
       this.orbit += dt * 0.22;
-      tx = px + Math.cos(this.orbit) * 10;
-      tz = pz + Math.sin(this.orbit) * 10;
+      const orbitR = 10 - 7 * this.invite;
+      tx = px + Math.cos(this.orbit) * orbitR;
+      tz = pz + Math.sin(this.orbit) * orbitR;
     }
     const dx = tx - this.x, dz = tz - this.z;
     const d = Math.hypot(dx, dz);

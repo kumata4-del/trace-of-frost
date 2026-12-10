@@ -57,6 +57,11 @@ describe('key names in texts follow the device', () => {
     '光の刃に足をすくわれた!  迫ってきたら Space のジャンプで跳び越えよう',
     '氷のひび割れ — この上に2回転以上のジャンプで着氷して割れ (Space)',
     'いまなら5回転で踏み切れる — Space!',
+    'いまなら6回転で踏み切れる — Space!',
+    '追い風に乗ったまま、GOE ブーストが切れる前に、後ろ向き・チャージ MAX で Space',
+    'セクスタプルの踏み切り!! — 着氷の瞬間に Space',
+    '流れ星が落ちてくる — 光の輪の中で、輪が閉じる瞬間に Space で跳んでつかまえろ',
+    '精霊鯨の息吹 — 光の中にいるうちに Space で高く跳べ',
   ];
 
   it('leaves keyboard text untouched', () => {
@@ -71,6 +76,7 @@ describe('key names in texts follow the device', () => {
     expect(keyText('E 長押しで加速 — 風を起こす', 'touch')).toBe('「スピン」長押しで加速 — 風を起こす');
     expect(keyText('回転中… 着氷の瞬間に Space で GOE', 'touch')).toBe('回転中… 着氷の瞬間に「ジャンプ」で GOE');
     expect(keyText(samples[0], 'touch')).toContain('スティックを上へ倒して');
+    expect(keyText('精霊鯨の息吹 — 光の中にいるうちに Space で高く跳べ', 'touch')).toBe('精霊鯨の息吹 — 光の中にいるうちに「ジャンプ」で高く跳べ');
   });
 
   it('names the gamepad buttons on a pad', () => {
@@ -79,7 +85,12 @@ describe('key names in texts follow the device', () => {
   });
 
   it('leaves texts without key names alone, on every device', () => {
-    for (const s of ['封印が解けた', '星のかけら 3 / 5 — 光が星のオーブへ走る', 'GOE ならず (よろけ)', '3A  トリプルアクセル']) {
+    for (const s of [
+      '封印が解けた', '星のかけら 3 / 5 — 光が星のオーブへ走る', 'GOE ならず (よろけ)', '3A  トリプルアクセル',
+      '星座の星 — 端の星から順に、線が消える前にブレードでつないで描け',
+      '氷下の精霊鯨 — 速さを保ってなめらかに滑りつづけると、真下に寄ってきて歌う',
+      'オーロラの道  312 m', '迷いペンギン座  3 / 5',
+    ]) {
       expect(keyText(s, 'touch')).toBe(s);
       expect(keyText(s, 'pad')).toBe(s);
     }

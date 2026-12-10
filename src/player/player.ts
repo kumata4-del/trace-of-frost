@@ -3,8 +3,8 @@ import { JUMPS, type JumpType, PHYS, ROT_NAMES, WORLD } from '../core/config';
 import type { Ctx } from '../core/context';
 import type { Actions } from '../core/input';
 import {
-  type AirStepResult, applySkatingFriction, type CollisionResult, computeTakeoff,
-  countRotations as countRotationsPure, decideFacingTransition, type FrictionResult, isQuintReady,
+  type AirStepResult, applySkatingFriction, chargeLevel, type CollisionResult, computeTakeoff,
+  countRotations as countRotationsPure, decideFacingTransition, type FrictionResult, isQuintReady, isSextReady,
   judgeLandingRotations, nextJumpType as nextJumpTypePure, resolveCollidersAndBoundary, stepAirMotion,
 } from '../core/physics';
 import { clamp, damp, dampAngle, lerp, TAU, wrapAngle } from '../core/utils';
@@ -67,6 +67,10 @@ export class Player {
   boostT = 0;
   goeBoostT = 0;
   tailwind = 0;
+  /** 0..1 — carried along an aurora lane (set every frame by AuroraLanes) */
+  glide = 0;
+  /** extra take-off speed on offer right now (the spirit whale's breath; set every frame by WhaleSong) */
+  lift = 0;
   private wallHitT = -10;
   brake = 0;
   bauer = 0;
@@ -113,7 +117,7 @@ export class Player {
     return this.state !== 'air';
   }
   get chargeTier(): number {
-    return this.charge >= 0.95 ? 3 : this.charge >= 0.6 ? 2 : this.charge >= 0.3 ? 1 : 0;
+    return chargeLevel(this.charge);
   }
   /** Wind field produced while spinning (reuses internal object to avoid per-frame allocations). */
   get wind(): { strength: number; radius: number } {
@@ -137,6 +141,9 @@ export class Player {
   }
   quintReady(ctx: Ctx): boolean {
     return isQuintReady(ctx.progress.awakened, this.backward, this.jumpCharge(ctx.time), this.goeBoostT, this.tailwind);
+  }
+  sextReady(ctx: Ctx): boolean {
+    return isSextReady(ctx.progress.awakened, this.backward, this.jumpCharge(ctx.time), this.goeBoostT, this.tailwind);
   }
 
   /**
@@ -218,7 +225,7 @@ export class Player {
         if (air.airRot !== this.airRot) {
           this.airRot = air.airRot;
           if (air.airRot > 0) {
-            ctx.hud.trickLive(`${jumpCode(air.airRot, this.jumpType)}  ${jumpName(air.airRot, this.jumpType)}`, air.airRot === 5 ? '5回転!! 着氷の瞬間に Space' : '回転中… 着氷の瞬間に Space で GOE');
+            ctx.hud.trickLive(`${jumpCode(air.airRot, this.jumpType)}  ${jumpName(air.airRot, this.jumpType)}`, air.airRot >= 5 ? `${air.airRot}回転!! 着氷の瞬間に Space` : '回転中… 着氷の瞬間に Space で GOE');
             ctx.audio.chime(523.25 * Math.pow(1.122, air.airRot), 0.05, 0.5);
           }
         }
@@ -262,7 +269,7 @@ export class Player {
           break;
         }
         if (jumpPressed) {
-          this.takeoff(ctx, 0, 0.001);
+          this.takeoff(ctx, this.lift, 0.001);
           break;
         }
         bauerTarget = a.bauer ? 1 : 0;
@@ -323,10 +330,16 @@ export class Player {
           kPar = Math.min(kPar, 0.06);
           addVf += 3.5 * dt;
         }
-        // the awakened lake's tailwind (counter-clockwise around the orb)
+        // the awakened lake's tailwind: the tangent (-z, x) all over the lake — clockwise seen from above, the orb on her right
         if (this.tailwind > 0) {
           addVf += 1.8 * this.tailwind * dt;
           kPar = Math.min(kPar, lerp(kPar, 0.12, this.tailwind));
+        }
+        // an aurora lane under the blades: a little more than the tailwind it always comes with
+        // (gliding straight, together they settle near 21 m/s, against 15 m/s for the wind alone)
+        if (this.glide > 0) {
+          addVf += 0.8 * this.glide * dt;
+          kPar = Math.min(kPar, lerp(kPar, 0.12, this.glide));
         }
         break;
       }
@@ -443,10 +456,15 @@ export class Player {
     this.y = startY;
     this.hasPrevBlade = false;
     ctx.audio.takeoff(launch.rot);
-    ctx.hud.trick(JUMPS[launch.type].name, launch.rot === 5 ? 'クイントの踏み切り!! — 着氷の瞬間に Space' : '回転を数える… 着氷の瞬間に Space で GOE');
+    ctx.hud.trick(JUMPS[launch.type].name, launch.rot >= 5 ? `${ROT_NAMES[launch.rot]}の踏み切り!! — 着氷の瞬間に Space` : '回転を数える… 着氷の瞬間に Space で GOE');
     _v.set(this.x, 0.1 + startY, this.z);
     ctx.shavings.burst(_v, 10, 2.5, 2, 0.6, 0.1, 0.95, 0.97, 1);
     if (launch.quint) ctx.sparkles.burst(_v, 40, 5, 4, 1, 0.16, 1, 0.9, 0.55, 1);
+    if (launch.sext) {
+      // six rotations leave the ice in a burst of aurora light
+      ctx.sparkles.burst(_v, 46, 6, 5, 1.1, 0.16, 0.55, 1, 0.8, 1);
+      ctx.sparkles.burst(_v, 30, 4, 7, 1.3, 0.14, 0.78, 0.6, 1, 1);
+    }
   }
 
   private touchdown(ctx: Ctx): void {
@@ -473,6 +491,11 @@ export class Player {
       ctx.flash(0.55);
       ctx.shake(0.8);
       ctx.audio.quintChord();
+    } else if (n >= 6) {
+      ctx.slowmo(0.18, 1.15);
+      ctx.flash(0.7);
+      ctx.shake(1);
+      ctx.audio.sextChord();
     }
     if (ctx.time - this.lastJumpPress <= PHYS.goeWindow) this.resolveLanding(ctx, true);
     else if (early) this.resolveLanding(ctx, false);
@@ -503,11 +526,13 @@ export class Player {
       ctx.hud.trick(`${jumpCode(n, type)}  ${jumpName(n, type)}`, `基礎点 ${base.toFixed(2)}  —  ${p.early ? 'GOE 入力が早すぎた' : 'GOE ならず (よろけ)'}`, score);
     }
     ctx.audio.landing(n, goe);
-    ctx.addResonance(score);
+    // a hop is not a trick: only 2 rotations and up carry the flow
+    ctx.addResonance(score, n >= 2 ? 'jump' : undefined);
     const rec = ctx.progress.record;
     rec.jumps++;
     if (goe) rec.goes++;
     if (n === 5) rec.quints++;
+    if (n >= 6) rec.sexts++;
     if (score > rec.bestScore) {
       rec.bestScore = score;
       rec.bestName = `${jumpCode(n, type)}${goe ? ' (GOE)' : ''}`;
@@ -530,7 +555,7 @@ export class Player {
       this.boostT = 0.3 + tier * 0.25;
       this.charge = 0;
       ctx.audio.boost(tier);
-      ctx.hud.trick(['', 'エッジブースト', 'スーパーエッジ', 'ウルトラエッジ'][tier], `チャージ Lv.${tier}`);
+      ctx.hud.trick(['', 'エッジブースト', 'スーパーエッジ', 'ウルトラエッジ'][tier], tier >= 3 ? 'チャージ MAX' : `チャージ Lv.${tier}`);
       const c = TIER_COLORS[tier];
       _v.set(this.x, 0.2, this.z);
       ctx.sparkles.burst(_v, 24, 4, 2, 0.6, 0.14, c[0], c[1], c[2], 1);

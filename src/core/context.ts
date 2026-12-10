@@ -1,4 +1,5 @@
 import type { PerspectiveCamera, Scene } from 'three';
+import type { FlowKind } from './afterglow';
 import type { AudioEngine } from './audio';
 import type { Events } from './events';
 import type { MirrorSystem } from '../render/mirror';
@@ -15,6 +16,7 @@ export interface RunRecord {
   jumps: number;
   goes: number;
   quints: number;
+  sexts: number;
   dodges: number;
   unsealTime: number;
   awakenScore: number;
@@ -42,6 +44,23 @@ export interface Progress {
   mission: number;
   unsealed: boolean;
   awakened: boolean;
+  /** what has been done on the woken lake (see AFTER in config.ts) */
+  after: {
+    constellations: boolean[];
+    starsCaught: number;
+    whaleSongs: number;
+    /** longest unbroken run along an aurora lane (m) */
+    laneBest: number;
+    laneLaps: number;
+    /** ctx.time until which the meteor shower lasts */
+    showerUntil: number;
+    /** how far the sky has woken, 0..AFTER.sky.length */
+    skyStep: number;
+    /** highest flow multiplier reached (1 = never raised) */
+    flowBest: number;
+    /** fastest drawing of each constellation this visit (s, 0 = not drawn) */
+    consTimes: number[];
+  };
   record: RunRecord;
 }
 
@@ -64,8 +83,13 @@ export interface Ctx {
   expanded: boolean;
   shake(amount: number): void;
   flash(strength: number): void;
-  /** add resonance points (jump scores, dodges). */
-  addResonance(points: number): void;
+  /**
+   * Add resonance points (jump scores, dodges). On the woken lake a `kind` makes the
+   * trick part of the flow: it links to the previous one and is paid at the flow multiplier.
+   */
+  addResonance(points: number, kind?: FlowKind): void;
+  /** A step of a longer trick (a constellation star, 100 m of lane): links the flow without points. */
+  link(kind: FlowKind): void;
   /** brief slow motion (time scale, real seconds). */
   slowmo(scale: number, seconds: number): void;
   /** milestone punctuation: a split-second freeze plus a light camera shake. strength 0..1 */

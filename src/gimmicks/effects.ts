@@ -109,13 +109,13 @@ export class Shockwaves {
     r.active = true;
     r.t = 0;
     r.max = max;
-    r.life = 0.85 + Math.min(max, 24) * 0.012;
+    r.life = 0.85 + Math.min(max, 30) * 0.012;
     r.dir = Math.random() < 0.5 ? -1 : 1;
     const u = r.mat.uniforms;
     const size = (0.5 + max) * 1.12 + 0.6; // room for the ray tips past the ring
     u.uSize.value = size;
     u.uSeed.value = Math.random() * 50;
-    u.uRich.value = Math.min(1, Math.max(0, (rotations - 2) / 3));
+    u.uRich.value = Math.min(1, Math.max(0, (rotations - 2) / 4));
     u.uAur.value = awakened ? 1 : 0;
     u.uK.value = 0;
     r.mesh.scale.setScalar(size);
