@@ -307,10 +307,11 @@ class Game {
     this.awakening = new Awakening(this.ctx, this.cloudWall, this.aurora, this.whale);
 
     this.events.on('land', (e) => {
-      if (e.rotations >= 2) this.shock.spawn(e.x, e.z, 3 + e.rotations * 1.6 + (e.rotations === 5 ? 8 : 0));
+      const awake = this.ctx.progress.awakened;
+      if (e.rotations >= 2) this.shock.spawn(e.x, e.z, 3 + e.rotations * 1.6 + (e.rotations === 5 ? 8 : 0), e.rotations, awake);
       if (e.rotations === 5) {
         this.ctx.hitstop(1);
-        this.shock.spawn(e.x, e.z, 22);
+        this.shock.spawn(e.x, e.z, 22, 5, awake);
         _v.set(e.x, 0.3, e.z);
         this.sparkles.burst(_v, 90, 9, 5, 1.6, 0.2, 0.6, 1, 0.8, 1);
       }
