@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, BufferGeometry, Color, Float32BufferAttribute, type ColorRepresentation, Group, Material, Matrix4, Mesh,
+  AdditiveBlending, BufferGeometry, Color, Float32BufferAttribute, type ColorRepresentation, FrontSide, Group, Material, Matrix4, Mesh,
   MeshLambertMaterial, MeshToonMaterial, Object3D, Plane, Sprite, SpriteMaterial, Texture, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -39,9 +39,27 @@ export function toon(color: ColorRepresentation, opts: { emissive?: ColorReprese
   if (opts.emissive !== undefined) {
     m.emissive = new Color(opts.emissive);
     m.emissiveIntensity = opts.emissiveIntensity ?? 1;
-  }
+  } else m.userData.plain = opts.paint ?? 0; // a plain colour: bake() may fold it into the vertices (see fused)
   if (opts.paint) painterly(m, opts.paint);
   toonCache.set(key, m);
+  return m;
+}
+
+const fusedCache = new Map<number, MeshToonMaterial>();
+
+/**
+ * The one material behind every plain toon() colour that bake() folds together: white, with the
+ * colours carried per vertex. It is lit exactly like toon(colour) — the colour only moves from a
+ * uniform to an attribute — so a part built from many colours is a single draw call.
+ */
+function fused(paint: number): MeshToonMaterial {
+  let m = fusedCache.get(paint);
+  if (!m) {
+    m = new MeshToonMaterial({ color: '#ffffff', gradientMap: getToonGradient(), vertexColors: true });
+    if (paint) painterly(m, paint);
+    m.userData.fused = true;
+    fusedCache.set(paint, m);
+  }
   return m;
 }
 
@@ -180,12 +198,38 @@ export function mirrorMaterial(m: Material): Material {
     c.transparent = true;
     c.opacity = m.opacity * 0.78;
     c.depthWrite = true;
+    // a see-through double-sided material is otherwise drawn twice (back faces, then front faces) and
+    // re-selects its shader program for each pass: once is enough for a reflection under the ice
+    c.forceSinglePass = true;
     c.clippingPlanes = [MIRROR_CLIP];
+    if (m.userData.fused) {
+      // colours folded into the vertices (see fused): lift each by its own colour, as the uniform-coloured variant is
+      const patch = c.onBeforeCompile;
+      c.onBeforeCompile = (sh, r) => {
+        patch.call(c, sh, r);
+        sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * 0.28;`);
+      };
+      const key = m.customProgramCacheKey();
+      c.customProgramCacheKey = () => `${key}|fusedMirror`;
+    }
     out = c;
     mirrorList.push({ m: c, base: c.opacity });
   }
   mirrorCache.set(m, out);
   return out;
+}
+
+/**
+ * Effects that build a material of their own each time they appear (a ribbon, a line of light)
+ * park one copy here on a hidden mesh: its shader program is then built at load with everything
+ * else and stays cached, so the effect never stalls a frame compiling it mid-run.
+ * `geometry` must carry the same attributes as the effect's own.
+ */
+export function keepProgram(scene: Object3D, geometry: BufferGeometry, material: Material): void {
+  const keeper = new Mesh(geometry, material);
+  keeper.visible = false;
+  scene.add(keeper);
 }
 
 export function makeGlow(color: ColorRepresentation, size: number, opacity = 1): Sprite {
@@ -205,7 +249,8 @@ export function makeGlow(color: ColorRepresentation, size: number, opacity = 1):
 
 /**
  * Merge every static mesh under `root` into one mesh per material (draw-call
- * reduction for props built from many primitives). Children flagged with
+ * reduction for props built from many primitives). Plain toon() colours go one
+ * step further and share a single vertex-coloured mesh. Children flagged with
  * userData.keep stay as live objects.
  */
 export function bake(root: Group): Group {
@@ -230,9 +275,18 @@ export function bake(root: Group): Group {
       if (!g.attributes.uv) g.setAttribute('uv', new Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       if (!g.attributes.normal) g.computeVertexNormals();
       g.applyMatrix4(new Matrix4().multiplyMatrices(inv, o.matrixWorld));
-      const list = byMat.get(o.material) ?? [];
+      let mat: Material = o.material;
+      const plain = mat.userData.plain as number | undefined;
+      if (plain !== undefined && mat instanceof MeshToonMaterial && mat.side === FrontSide && !mat.transparent) {
+        const n = g.attributes.position.count, c = mat.color;
+        const col = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+        g.setAttribute('color', new Float32BufferAttribute(col, 3));
+        mat = fused(plain);
+      }
+      const list = byMat.get(mat) ?? [];
       list.push(g);
-      byMat.set(o.material, list);
+      byMat.set(mat, list);
     }
   });
   const out = new Group();

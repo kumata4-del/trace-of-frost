@@ -93,22 +93,23 @@ export class Windmills {
       house.add(box(1.1, 0.08, 1.7, woodDark, 1.62, 1.15, -0.1, 0, 0, -0.4));
       house.add(box(1.05, 0.14, 1.65, snow, 1.64, 1.24, -0.1, 0, 0, -0.4));
       // icicles on the eaves (thaw away when lit)
-      const icicles = new Group();
-      icicles.userData.keep = true;
+      const icicleSet = new Group();
       for (let i = 0; i < 16; i++) {
         const s = i % 2 ? 1 : -1;
         const z = -1.1 + Math.floor(i / 2) * 0.31;
         const ic = new Mesh(new ConeGeometry(0.06, 0.3 + rnd() * 0.35, 4), iceMat);
         ic.rotation.x = Math.PI;
         ic.position.set(1.42 * s, 2.45, z);
-        icicles.add(ic);
+        icicleSet.add(ic);
       }
       for (let i = 0; i < 6; i++) {
         const ic = new Mesh(new ConeGeometry(0.05, 0.25 + rnd() * 0.3, 4), iceMat);
         ic.rotation.x = Math.PI;
         ic.position.set(1.4 + (i % 3) * 0.12, 0.98, -0.8 + i * 0.25);
-        icicles.add(ic);
+        icicleSet.add(ic);
       }
+      const icicles = bake(icicleSet); // one mesh: they all thaw together
+      icicles.userData.keep = true;
       house.add(icicles);
       // sails on the front gable
       const hub = new Group();
@@ -119,6 +120,7 @@ export class Windmills {
       axle.rotation.x = Math.PI / 2;
       sails.add(axle);
       const coats: Object3D[] = [];
+      const wrap = new Group(); // the frozen crust of all four sails: it melts as one
       for (let i = 0; i < 4; i++) {
         const arm = new Group();
         arm.rotation.z = (i * Math.PI) / 2 + Math.PI / 4;
@@ -139,12 +141,11 @@ export class Windmills {
           ic.rotation.z = Math.PI - arm.rotation.z;
           crust.add(ic);
         }
-        const wrap = new Group();
         wrap.add(crust);
-        const coat = bake(wrap);
-        hub.add(coat);
-        coats.push(coat);
       }
+      const coat = bake(wrap);
+      hub.add(coat);
+      coats.push(coat);
       const sailsBaked = bake(sails);
       for (const c of [...sailsBaked.children]) hub.add(c);
       house.add(hub);

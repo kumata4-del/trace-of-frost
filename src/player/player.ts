@@ -5,7 +5,7 @@ import type { Actions } from '../core/input';
 import {
   type AirStepResult, applySkatingFriction, chargeLevel, type CollisionResult, computeTakeoff,
   countRotations as countRotationsPure, decideFacingTransition, type FrictionResult, isQuintReady, isSextReady,
-  judgeLandingRotations, nextJumpType as nextJumpTypePure, resolveCollidersAndBoundary, stepAirMotion,
+  judgeLandingRotations, landScrubFactor, nextJumpType as nextJumpTypePure, resolveCollidersAndBoundary, stepAirMotion,
 } from '../core/physics';
 import { clamp, damp, dampAngle, lerp, TAU, wrapAngle } from '../core/utils';
 import { defaultPose, SkaterModel } from './skater';
@@ -94,6 +94,8 @@ export class Player {
 
   stumbleT = 0;
   wobbleT = 0;
+  /** what is left of the slow-down after a landing without GOE */
+  private scrubT = 0;
   lastEdgeTurn = -10;
   invuln = 0;
 
@@ -349,6 +351,13 @@ export class Player {
     this.bauer = damp(this.bauer, this.state === 'skate' ? bauerTarget : 0, 7, dt);
     this.pushing = damp(this.pushing, pushTarget, 5, dt);
 
+    if (this.scrubT > 0) {
+      const f = landScrubFactor(this.scrubT, dt);
+      this.vx *= f;
+      this.vz *= f;
+      this.scrubT -= dt;
+    }
+
     // ---- velocity decomposition along facing (f) and right (r) with energy-conserving carve & speed cap
     const fr = applySkatingFriction(this.vx, this.vz, this.heading, addVf, kPar, kPerp, carve, dt, PHYS.maxSpeed, this._fricRes);
     this.vx = fr.vx;
@@ -520,9 +529,9 @@ export class Player {
       _v.set(this.x, 0.2, this.z);
       ctx.sparkles.burst(_v, 30 + n * 6, 5, 3, 1, 0.15, 1, 0.85, 0.5, 2);
     } else {
-      this.vx *= 0.8;
-      this.vz *= 0.8;
-      this.wobbleT = 0.45;
+      // the speed it costs is taken little by little over the wobble (see landScrubFactor)
+      this.wobbleT = PHYS.landScrubTime;
+      this.scrubT = PHYS.landScrubTime;
       ctx.hud.trick(`${jumpCode(n, type)}  ${jumpName(n, type)}`, `基礎点 ${base.toFixed(2)}  —  ${p.early ? 'GOE 入力が早すぎた' : 'GOE ならず (よろけ)'}`, score);
     }
     ctx.audio.landing(n, goe);

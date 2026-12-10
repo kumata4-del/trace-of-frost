@@ -8,7 +8,7 @@ import type { Ctx } from '../core/context';
 import { canWeakenSeal } from '../core/gameLogic';
 import { clamp, mulberry32 } from '../core/utils';
 import type { Ice } from '../world/ice';
-import { bake, makeGlow, shadowed, toon } from '../render/materials';
+import { bake, keepProgram, makeGlow, shadowed, toon } from '../render/materials';
 
 const CHAIN_COLORS = ['#ffe9b8', '#ffd98a', '#ffc878'];
 /** light lines running to the orb: star shards pale gold, windmills lamp orange */
@@ -36,6 +36,46 @@ const ORB_UNSEAL_LIGHT_COL = new Color('#fff1d6');
 
 interface Wave { r: number; active: boolean; resolved: boolean; mesh: Mesh; mat: ShaderMaterial; fade: number }
 
+/** A line of light on the ice (additive: deliberately not tone-mapped, see CLAUDE.md). `length` in metres. */
+function leyMaterial(kind: 'star' | 'mill', length: number): ShaderMaterial {
+  return new ShaderMaterial({
+    uniforms: UniformsUtils.merge([UniformsLib.fog, {
+      uGrow: { value: 0 }, uTime: { value: 0 }, uLen: { value: length }, uColor: { value: new Color(LEY_COLORS[kind]) },
+    }]),
+    fog: true,
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      #include <fog_pars_vertex>
+      void main() {
+        vUv = uv;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uGrow, uTime, uLen;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      #include <fog_pars_fragment>
+      void main() {
+        float along = vUv.x;
+        if (along > uGrow) discard;
+        float e = 1.0 - abs(vUv.y * 2.0 - 1.0);
+        float core = pow(e, 6.0) * 1.3 + pow(e, 1.5) * 0.35;
+        float flow = 0.55 + 0.45 * sin(along * uLen * 0.9 - uTime * 7.0);
+        float head = exp(-pow((uGrow - along) * uLen * 0.6, 2.0)) * 2.0 * step(uGrow, 0.999);
+        vec3 c = uColor * core * (flow + head);
+        c *= 1.0 - radialFog() * 0.85;
+        gl_FragColor = vec4(c, 1.0);
+      }
+    `,
+  });
+}
+
 function bandMaterial(color: string): ShaderMaterial {
   return new ShaderMaterial({
     uniforms: { uColor: { value: new Color(color) }, uA: { value: 1 }, uTime: { value: 0 } },
@@ -43,6 +83,7 @@ function bandMaterial(color: string): ShaderMaterial {
     depthWrite: false,
     blending: AdditiveBlending,
     side: DoubleSide,
+    forceSinglePass: true, // additive: one pass sums to the same light as two
     vertexShader: /* glsl */ `
       varying vec2 vUv;
       void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
@@ -267,6 +308,7 @@ export class Orb {
       depthWrite: false,
       blending: AdditiveBlending,
       side: DoubleSide,
+      forceSinglePass: true, // additive: one pass sums to the same light as two
       vertexShader: /* glsl */ `
         varying vec2 vUv;
         void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
@@ -337,6 +379,8 @@ export class Orb {
     this.circle.renderOrder = 12;
     ctx.scene.add(this.circle);
 
+    // each line of light gets a material of its own when its gimmick is solved: keep their shader program built
+    keepProgram(ctx.scene, new PlaneGeometry(1, 1), leyMaterial('star', 1));
     ctx.events.on('clear', (e) => {
       if (!this.sealed) return;
       const d = Math.hypot(e.x - x, e.z - z);
@@ -383,42 +427,7 @@ export class Orb {
       pos.setY(i, pos.getY(i) + Math.sin(u * Math.PI * 3 + idx) * Math.sin(u * Math.PI) * 1.2);
     }
     geo.rotateX(-Math.PI / 2);
-    const mat = new ShaderMaterial({
-      uniforms: UniformsUtils.merge([UniformsLib.fog, {
-        uGrow: { value: 0 }, uTime: { value: 0 }, uLen: { value: L }, uColor: { value: new Color(LEY_COLORS[kind]) },
-      }]),
-      fog: true,
-      transparent: true,
-      depthWrite: false,
-      blending: AdditiveBlending,
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        #include <fog_pars_vertex>
-        void main() {
-          vUv = uv;
-          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-          gl_Position = projectionMatrix * mvPosition;
-          #include <fog_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uGrow, uTime, uLen;
-        uniform vec3 uColor;
-        varying vec2 vUv;
-        #include <fog_pars_fragment>
-        void main() {
-          float along = vUv.x;
-          if (along > uGrow) discard;
-          float e = 1.0 - abs(vUv.y * 2.0 - 1.0);
-          float core = pow(e, 6.0) * 1.3 + pow(e, 1.5) * 0.35;
-          float flow = 0.55 + 0.45 * sin(along * uLen * 0.9 - uTime * 7.0);
-          float head = exp(-pow((uGrow - along) * uLen * 0.6, 2.0)) * 2.0 * step(uGrow, 0.999);
-          vec3 c = uColor * core * (flow + head);
-          c *= 1.0 - radialFog() * 0.85;
-          gl_FragColor = vec4(c, 1.0);
-        }
-      `,
-    });
+    const mat = leyMaterial(kind, L);
     const mesh = new Mesh(geo, mat);
     mesh.position.set((sx + ax) / 2, 0.03, (sz + az) / 2);
     mesh.rotation.y = -Math.atan2(dz, dx);

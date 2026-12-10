@@ -354,6 +354,20 @@ export function resolveCollidersAndBoundary(
   return res;
 }
 
+/**
+ * A landing without GOE costs speed, but never in one step: the loss is spread over the wobble
+ * as a bell of extra drag (none at either end), so neither the glide nor the camera that follows
+ * it jolts. Returns the factor to scale the velocity by for a step of `dt` taken with `left`
+ * seconds of the wobble remaining.
+ * Invariant: however the wobble is cut into steps, the factors multiply to exactly 1 - PHYS.landScrub.
+ */
+export function landScrubFactor(left: number, dt: number): number {
+  const T = PHYS.landScrubTime;
+  if (!(left > 0) || !(dt > 0)) return 1;
+  const t0 = clamp(T - left, 0, T), t1 = Math.min(T, t0 + dt);
+  return Math.pow(1 - PHYS.landScrub, (Math.cos((Math.PI * t0) / T) - Math.cos((Math.PI * t1) / T)) / 2);
+}
+
 export type FacingAction = 'none' | 'faceSwapForward' | 'threeTurnForward' | 'faceSwapBackward';
 
 /**

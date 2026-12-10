@@ -91,6 +91,7 @@ export class Whale {
       depthTest: false,
       blending: AdditiveBlending,
       side: DoubleSide,
+      forceSinglePass: true, // additive: one pass sums to the same light as two
       fog: false,
       vertexShader: /* glsl */ `
         attribute float aBody;

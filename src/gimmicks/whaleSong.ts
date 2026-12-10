@@ -81,6 +81,7 @@ export class WhaleSong {
       depthWrite: false,
       blending: AdditiveBlending,
       side: DoubleSide,
+      forceSinglePass: true, // additive: one pass sums to the same light as two
       vertexShader: /* glsl */ `
         varying vec2 vUv;
         void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,

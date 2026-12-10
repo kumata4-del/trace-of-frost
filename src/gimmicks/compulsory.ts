@@ -5,12 +5,36 @@ import { GOALS, WORLD } from '../core/config';
 import type { Ctx } from '../core/context';
 import { evaluateLoop, evaluateSealRitual, findSelfIntersection } from '../core/gameLogic';
 import type { P2 } from '../core/utils';
+import { keepProgram } from '../render/materials';
 
 interface Ribbon { mesh: Mesh; mat: ShaderMaterial; t: number; life: number }
 
 const SPACING = 0.7;
 const MAX_PTS = 280;
 const _v = new Vector3();
+
+/** Additive light on the ice: deliberately not tone-mapped (see CLAUDE.md, lighting rules). */
+function ribbonMaterial(color: string, waves: number): ShaderMaterial {
+  return new ShaderMaterial({
+    uniforms: { uColor: { value: new Color(color) }, uA: { value: 0 }, uTime: { value: 0 }, uK: { value: waves } },
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor; uniform float uA, uTime, uK;
+      varying vec2 vUv;
+      void main() {
+        float e = 1.0 - abs(vUv.y * 2.0 - 1.0);
+        float flow = 0.55 + 0.45 * sin(vUv.x * 6.2831 * uK - uTime * 5.0);
+        gl_FragColor = vec4(uColor * pow(e, 1.2) * flow * uA * 1.4, 1.0);
+      }
+    `,
+  });
+}
 
 /**
  * Compulsory figures: keeps the recent skating path and detects the moment
@@ -34,6 +58,12 @@ export class Compulsory {
       const mills = pr.windmills.filter(Boolean).length;
       return `星のかけら ${pr.stars}/${GOALS.stars}・風車 ${mills}/${GOALS.windmills}`;
     };
+    // ribbons come and go, each with a material of its own: keep their shader program built
+    const keep = new BufferGeometry();
+    keep.setAttribute('position', new Float32BufferAttribute(new Float32Array(9), 3));
+    keep.setAttribute('uv', new Float32BufferAttribute(new Float32Array(6), 2));
+    keep.setIndex([0, 1, 2]);
+    keepProgram(ctx.scene, keep, ribbonMaterial('#000000', 3));
     // a real fall breaks the figure; the orb's light blades only shove and slow her
     ctx.events.on('hit', (e) => {
       if (e.reason !== 'wave') this.pts.length = 0;
@@ -142,25 +172,7 @@ export class Compulsory {
     geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
     geo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
     geo.setIndex(idx);
-    const mat = new ShaderMaterial({
-      uniforms: { uColor: { value: new Color(color) }, uA: { value: 0 }, uTime: { value: 0 }, uK: { value: Math.max(3, Math.round(total / 2.5)) } },
-      transparent: true,
-      depthWrite: false,
-      blending: AdditiveBlending,
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uColor; uniform float uA, uTime, uK;
-        varying vec2 vUv;
-        void main() {
-          float e = 1.0 - abs(vUv.y * 2.0 - 1.0);
-          float flow = 0.55 + 0.45 * sin(vUv.x * 6.2831 * uK - uTime * 5.0);
-          gl_FragColor = vec4(uColor * pow(e, 1.2) * flow * uA * 1.4, 1.0);
-        }
-      `,
-    });
+    const mat = ribbonMaterial(color, Math.max(3, Math.round(total / 2.5)));
     const mesh = new Mesh(geo, mat);
     mesh.renderOrder = 12;
     mesh.frustumCulled = false;

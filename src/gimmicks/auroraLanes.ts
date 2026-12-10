@@ -59,6 +59,7 @@ export class AuroraLanes {
         depthWrite: false,
         blending: AdditiveBlending,
         side: DoubleSide,
+        forceSinglePass: true, // additive: one pass sums to the same light as two
         vertexShader: /* glsl */ `
           attribute float aAcross, aAlong;
           varying float vAcross, vAlong;

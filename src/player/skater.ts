@@ -1,7 +1,8 @@
 import {
-  BoxGeometry, CapsuleGeometry, ConeGeometry, CylinderGeometry, DoubleSide, Group, LatheGeometry, Mesh,
-  MeshToonMaterial, Object3D, SphereGeometry, Sprite, TorusGeometry, Vector2,
+  BoxGeometry, type BufferAttribute, type BufferGeometry, CapsuleGeometry, ConeGeometry, CylinderGeometry, DoubleSide, Group,
+  LatheGeometry, Matrix4, Mesh, MeshToonMaterial, Object3D, Sphere, SphereGeometry, Sprite, TorusGeometry, Vector2, Vector3,
 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, lerp } from '../core/utils';
 import { bake, makeGlow, PAL, toon } from '../render/materials';
 import { getToonGradient, makeCoatTexture, makeKnitTexture, makeScarfTexture } from '../render/textures';
@@ -52,7 +53,7 @@ function mapped(tex: ReturnType<typeof makeCoatTexture>, double = false): MeshTo
 }
 
 /** Build into a temporary group, merge by material, dispose temp geometries, move results into target. */
-function baked(target: Group, build: (g: Group) => void): void {
+function baked(target: Object3D, build: (g: Group) => void): void {
   const tmp = new Group();
   build(tmp);
   const b = bake(tmp);
@@ -60,6 +61,56 @@ function baked(target: Group, build: (g: Group) => void): void {
     if (o instanceof Mesh) o.geometry.dispose();
   });
   for (const c of [...b.children]) target.add(c);
+}
+
+/**
+ * Many small rigid pieces drawn as one mesh. Each piece keeps its rest shape and is written into
+ * the shared buffers wherever its bone has swung to. The scarf tails are sixteen links: as meshes of
+ * their own they cost a draw call each in the main, the shadow and the reflection pass, every frame.
+ */
+class Linked {
+  readonly mesh: Mesh;
+  private rest: Float32Array;
+  private restN: Float32Array;
+  private bone: Uint8Array;
+  private pos: BufferAttribute;
+  private nrm: BufferAttribute;
+
+  /** `pieces`: geometry in its bone's space + the index of that bone in `bones` (matrices in the mesh's own space). */
+  constructor(pieces: { geo: BufferGeometry; bone: number }[], mat: MeshToonMaterial, private bones: Matrix4[], bounds: Sphere) {
+    const geo = mergeGeometries(pieces.map((p) => p.geo), false)!;
+    this.bone = new Uint8Array(geo.attributes.position.count);
+    let at = 0;
+    for (const p of pieces) {
+      const n = p.geo.attributes.position.count;
+      this.bone.fill(p.bone, at, at + n);
+      at += n;
+      p.geo.dispose();
+    }
+    this.pos = geo.attributes.position as BufferAttribute;
+    this.nrm = geo.attributes.normal as BufferAttribute;
+    this.rest = (this.pos.array as Float32Array).slice();
+    this.restN = (this.nrm.array as Float32Array).slice();
+    geo.boundingSphere = bounds; // the pieces move: cull by the room they can reach
+    this.mesh = new Mesh(geo, mat);
+  }
+
+  update(): void {
+    const p = this.pos.array as Float32Array, n = this.nrm.array as Float32Array, r = this.rest, rn = this.restN;
+    for (let i = 0, k = 0; i < this.bone.length; i++, k += 3) {
+      const e = this.bones[this.bone[i]].elements;
+      const x = r[k], y = r[k + 1], z = r[k + 2];
+      p[k] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      p[k + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      p[k + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+      const a = rn[k], b = rn[k + 1], c = rn[k + 2]; // bones only turn and shift: no scale to undo
+      n[k] = e[0] * a + e[4] * b + e[8] * c;
+      n[k + 1] = e[1] * a + e[5] * b + e[9] * c;
+      n[k + 2] = e[2] * a + e[6] * b + e[10] * c;
+    }
+    this.pos.needsUpdate = true;
+    this.nrm.needsUpdate = true;
+  }
 }
 
 /**
@@ -77,7 +128,12 @@ export class SkaterModel {
   private skirt: Mesh;
   private legs: Leg[] = [];
   private arms: Arm[] = [];
-  private scarfTails: Group[][] = [];
+  /** the scarf tails' bones (never in the scene: they only carry each link's swing) */
+  private scarfTails: Object3D[][] = [];
+  /** each link's matrix in the torso's space, chain after chain */
+  private tailMats: Matrix4[] = [];
+  private tailCloth: Linked;
+  private tailFringe: Linked;
 
   constructor() {
     const coatTop = mapped(makeCoatTexture(false));
@@ -191,16 +247,18 @@ export class SkaterModel {
     this.skirt = new Mesh(skirtGeo, coatSkirt);
     this.hips.add(this.skirt);
     // pockets with gold-edged flaps
-    for (const s of [1, -1]) {
-      const flap = new Mesh(new BoxGeometry(0.12, 0.04, 0.02), coat);
-      flap.position.set(0.17 * s, -0.12, 0.24);
-      flap.rotation.set(-0.42, s * 0.62, 0);
-      this.skirt.add(flap);
-      const edge = new Mesh(new BoxGeometry(0.125, 0.01, 0.024), gold);
-      edge.position.set(0.17 * s, -0.138, 0.245);
-      edge.rotation.set(-0.42, s * 0.62, 0);
-      this.skirt.add(edge);
-    }
+    baked(this.skirt, (g) => {
+      for (const s of [1, -1]) {
+        const flap = new Mesh(new BoxGeometry(0.12, 0.04, 0.02), coat);
+        flap.position.set(0.17 * s, -0.12, 0.24);
+        flap.rotation.set(-0.42, s * 0.62, 0);
+        g.add(flap);
+        const edge = new Mesh(new BoxGeometry(0.125, 0.01, 0.024), gold);
+        edge.position.set(0.17 * s, -0.138, 0.245);
+        edge.rotation.set(-0.42, s * 0.62, 0);
+        g.add(edge);
+      }
+    });
 
     // ---- torso: fitted bodice with wide lapels and gold buttons
     this.hips.add(this.torso);
@@ -257,33 +315,40 @@ export class SkaterModel {
       knot.position.set(0.07, 0.44, 0.1);
       g.add(knot);
     });
+    // every link of both tails is a box on a bone; the boxes are drawn as one mesh, the fringes as another
+    const cloth: { geo: BufferGeometry; bone: number }[] = [];
+    const fringe: { geo: BufferGeometry; bone: number }[] = [];
+    const place = new Object3D();
     for (const [sx, sz, len, wid] of [[0.1, -0.05, 1.15, 0.12], [0.06, -0.09, 0.92, 0.11]] as const) {
-      const chain: Group[] = [];
-      let parent: Object3D = this.torso;
+      const chain: Object3D[] = [];
       for (let i = 0; i < SCARF_SEGS; i++) {
-        const seg = new Group();
+        const seg = new Object3D();
         if (i === 0) seg.position.set(sx, 0.45, sz);
         else seg.position.y = -0.09 * len;
+        const bone = this.tailMats.length;
+        this.tailMats.push(new Matrix4());
         const geo = new BoxGeometry(wid, 0.095 * len, 0.018);
         geo.translate(0, -0.045 * len, 0);
+        cloth.push({ geo, bone });
         if (i === SCARF_SEGS - 1) {
-          // fringe
-          baked(seg, (g) => {
-            g.add(new Mesh(geo, scarf));
-            for (let k = 0; k < 6; k++) {
-              const fr = new Mesh(new BoxGeometry(0.008, 0.07, 0.008), scarfFringe);
-              fr.position.set(-wid / 2 + 0.01 + k * ((wid - 0.02) / 5), -0.09 * len - 0.035, 0);
-              fr.rotation.z = (k - 2.5) * 0.06;
-              g.add(fr);
-            }
-          });
-        } else seg.add(new Mesh(geo, scarf));
-        parent.add(seg);
-        parent = seg;
+          for (let k = 0; k < 6; k++) {
+            const fr = new BoxGeometry(0.008, 0.07, 0.008);
+            place.position.set(-wid / 2 + 0.01 + k * ((wid - 0.02) / 5), -0.09 * len - 0.035, 0);
+            place.rotation.z = (k - 2.5) * 0.06;
+            place.updateMatrix();
+            fr.applyMatrix4(place.matrix);
+            fringe.push({ geo: fr, bone });
+          }
+        }
         chain.push(seg);
       }
       this.scarfTails.push(chain);
     }
+    // the tails hang from the collar and are 0.9 m long at most, whichever way they fly
+    const reach = new Sphere(new Vector3(0.08, 0.45, -0.07), 1.1);
+    this.tailCloth = new Linked(cloth, scarf, this.tailMats, reach);
+    this.tailFringe = new Linked(fringe, scarfFringe, this.tailMats, reach);
+    this.torso.add(this.tailCloth.mesh, this.tailFringe.mesh);
 
     // small brass lantern at the hip (light for the dark grove)
     const lanternRig = new Group();
@@ -461,8 +526,15 @@ export class SkaterModel {
         seg.rotation.x = (i === 0 ? lift : 0.04 * lift) + flutter;
         seg.rotation.z = (i === 0 ? side + turnLag + spinOut : 0.03) + flutter * 0.5;
         seg.rotation.y = flutter * 0.3;
+        // each link hangs off the one before it
+        seg.updateMatrix();
+        const m = this.tailMats[ci * SCARF_SEGS + i];
+        if (i === 0) m.copy(seg.matrix);
+        else m.multiplyMatrices(this.tailMats[ci * SCARF_SEGS + i - 1], seg.matrix);
       }
     }
+    this.tailCloth.update();
+    this.tailFringe.update();
 
     // ---- legs
     const reach = clamp(hipH - ANKLE, 0.3, THIGH + SHIN - 0.002);

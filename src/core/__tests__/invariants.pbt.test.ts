@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import { OUTER, PHYS, WORLD } from '../config';
 import { evaluateLoop, findSelfIntersection, judgeMission, removeRimCollidersInPlace } from '../gameLogic';
 import {
-  applySkatingFriction, type CircleCollider, computeTakeoff, judgeLandingRotations,
+  applySkatingFriction, type CircleCollider, computeTakeoff, judgeLandingRotations, landScrubFactor,
   resolveCollidersAndBoundary, sanitizeDt, stepAirMotion, stepSkateFacingRecovery, type SkateFacingState,
 } from '../physics';
 import { damp, dampAngle, segIntersect, smoothstep, TAU, wrapAngle } from '../utils';
@@ -422,5 +422,44 @@ describe('Implicit Invariants: Formal Verification & Counterexample Guards', () 
       ),
       { numRuns: 200 },
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Invariant: a landing without GOE costs the same speed at any frame rate, and never in one step
+  // -------------------------------------------------------------------------
+  it('spreads the landing scrub over the wobble: same total at any frame rate, no single-step jolt', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: 1 / 240, max: 1 / 20, noNaN: true }), { minLength: 1, maxLength: 12 }),
+        (steps) => {
+          // the player's own loop: take the factor for this step, then count the wobble down
+          let left = PHYS.landScrubTime, v = 1, worst = 1;
+          for (let i = 0; left > 0 && i < 1000; i++) {
+            const dt = steps[i % steps.length];
+            const f = landScrubFactor(left, dt);
+            expect(f).toBeGreaterThan(0);
+            expect(f).toBeLessThanOrEqual(1);
+            // extra drag only: a step never takes more than the whole penalty, and a display-rate
+            // step takes a small part of it
+            if (dt <= 1 / 60) worst = Math.min(worst, f);
+            v *= f;
+            left -= dt;
+          }
+          expect(v).toBeCloseTo(1 - PHYS.landScrub, 9);
+          expect(worst).toBeGreaterThan(1 - PHYS.landScrub * 0.2);
+        },
+      ),
+      { numRuns: 300 },
+    );
+    // nothing left of the wobble, or a step that is not a step: no change
+    for (const left of [0, -1, Number.NaN]) expect(landScrubFactor(left, 1 / 60)).toBe(1);
+    for (const dt of [0, -1, Number.NaN]) expect(landScrubFactor(0.3, dt)).toBe(1);
+    // the drag is a bell: none at either end of the wobble, most in the middle
+    const T = PHYS.landScrubTime, d = 1 / 120;
+    const first = landScrubFactor(T, d), mid = landScrubFactor(T / 2 + d / 2, d), last = landScrubFactor(d, d);
+    expect(first).toBeGreaterThan(mid);
+    expect(last).toBeGreaterThan(mid);
+    expect(first).toBeGreaterThan(0.9995);
+    expect(last).toBeGreaterThan(0.9995);
   });
 });

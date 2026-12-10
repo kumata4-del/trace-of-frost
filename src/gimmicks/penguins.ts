@@ -117,13 +117,16 @@ function buildPenguin(): Pick<Penguin, 'root' | 'body' | 'flippers' | 'feet' | '
     f.position.set(0.36 * s, 0.78, 0);
     const outer = new SphereGeometry(1, 10, 8);
     outer.translate(0, -1, 0);
+    const fl = new Group();
     const m = new Mesh(outer, black);
     m.scale.set(0.06, 0.3, 0.15);
-    f.add(m);
+    fl.add(m);
     const under = new Mesh(outer, white);
     under.scale.set(0.045, 0.27, 0.12);
     under.position.set(-0.018 * s, -0.01, 0.005);
-    f.add(under);
+    fl.add(under);
+    for (const c of [...bake(fl).children]) f.add(c);
+    outer.dispose();
     body.add(f);
     flippers.push(f);
   }

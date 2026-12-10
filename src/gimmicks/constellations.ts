@@ -147,6 +147,7 @@ export class Constellations {
       depthWrite: false,
       blending: AdditiveBlending,
       side: DoubleSide,
+      forceSinglePass: true, // additive: one pass sums to the same light as two
       vertexShader: /* glsl */ `
         attribute float aT, aSide, aLen, aProg;
         varying float vT, vSide, vLen, vProg;
@@ -188,6 +189,7 @@ export class Constellations {
       depthWrite: false,
       blending: AdditiveBlending,
       side: DoubleSide,
+      forceSinglePass: true, // additive: one pass sums to the same light as two
       fog: false,
       vertexShader: /* glsl */ `
         varying vec2 vUv;

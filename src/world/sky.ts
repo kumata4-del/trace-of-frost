@@ -70,7 +70,10 @@ export class Sky {
     });
     this.mesh = new Mesh(new SphereGeometry(500, 32, 16), this.material);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -10;
+    // Drawn after the lake bed that shares its pass, not before it: the dome is behind everything,
+    // so the depth test drops every pixel the lake floor already covers. Drawn first, its whole
+    // screen of stars was shaded only to be painted over (the camera looks down at the ice).
+    this.mesh.renderOrder = 10;
   }
 }
 
@@ -89,7 +92,7 @@ const CURTAINS: CurtainKind[] = ['base', 'base', 'base', 'base', 'base', 'veil',
 export class Aurora {
   readonly group = new Group();
   readonly mirror = new Group();
-  private mats: { mat: ShaderMaterial; kind: CurtainKind; mirrored: boolean }[] = [];
+  private mats: { mat: ShaderMaterial; mesh: Mesh; kind: CurtainKind; mirrored: boolean }[] = [];
   private rich = 0;
   private pulse = 0;
 
@@ -125,6 +128,7 @@ export class Aurora {
         depthWrite: false,
         blending: AdditiveBlending,
         side: DoubleSide,
+        forceSinglePass: true, // additive: one pass sums to the same light as two
         fog: false,
         vertexShader: /* glsl */ `
           uniform float uTime, uSeed, uBase, uHeight;
@@ -169,13 +173,13 @@ export class Aurora {
           }
         `,
       });
-      this.mats.push({ mat, kind, mirrored: false });
       const m = new Mesh(geo, mat);
+      this.mats.push({ mat, mesh: m, kind, mirrored: false });
       m.frustumCulled = false;
       m.renderOrder = 18;
       this.group.add(m);
       const mm = new Mesh(geo, mat.clone());
-      this.mats.push({ mat: mm.material as ShaderMaterial, kind, mirrored: true });
+      this.mats.push({ mat: mm.material as ShaderMaterial, mesh: mm, kind, mirrored: true });
       mm.frustumCulled = false;
       mm.renderOrder = 4;
       this.mirror.add(mm);
@@ -200,7 +204,7 @@ export class Aurora {
     if (!on) return;
     const s1 = Math.min(1, Math.max(0, this.rich)), s3 = Math.min(1, Math.max(0, this.rich - 2)), s4 = Math.min(1, Math.max(0, this.rich - 3));
     const breath = 1 + 0.18 * s4 * Math.sin(time * 0.9) + 0.5 * this.pulse;
-    for (const { mat, kind, mirrored } of this.mats) {
+    for (const { mat, mesh, kind, mirrored } of this.mats) {
       const u = mat.uniforms;
       u.uTime.value = time;
       // In the sky the curtains overlap to near white already, so the new ones stay gentle there;
@@ -210,6 +214,9 @@ export class Aurora {
       else if (kind === 'veil') a = s1 * (mirrored ? 1.0 : 0.45);
       else a = s3 * (mirrored ? 1.1 : 0.55);
       u.uA.value = k * a * breath;
+      // a curtain that has not risen yet (the veil and the crown wait for their step of the sky)
+      // adds no light: do not spend a sky-wide additive layer drawing it
+      mesh.visible = u.uA.value > 0.0005;
     }
   }
 }

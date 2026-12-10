@@ -22,6 +22,8 @@ export const PHYS = {
   radius: 0.45,
   backwardCharge: 1.3, // edge-charge multiplier while skating backward
   goeWindow: 0.12, // ± seconds around touchdown
+  landScrub: 0.2, // share of the speed a landing without GOE costs…
+  landScrubTime: 0.45, // …spread over this long (the wobble), never taken in one step
   threeTurnTime: 0.38,
 };
 

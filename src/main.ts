@@ -134,6 +134,8 @@ class Game {
   private camTarget = new Vector3(WORLD.start.x, 0.6, WORLD.start.z - 3.2);
   private shakeAmt = 0;
   private camPitch = 0.8;
+  /** the speed the camera's distance follows: eased, so a boost or a landing never pops the view */
+  private camSpeed = 0;
   private flashV = 0;
   private lastFlashV = 0;
   private flashEl: HTMLElement;
@@ -371,7 +373,29 @@ class Game {
     this.applyDevice();
     this.hud.toast('W で漕ぎ出そう — M で凍湖のノートを開く');
     if (this.debug) (window as unknown as { __game: Game }).__game = this;
-    this.renderer.setAnimationLoop(() => this.frame());
+    this.warmUp();
+  }
+
+  /**
+   * Build every shader program behind the title, then start the loop. A material first drawn mid-run
+   * (a hidden effect, a bank coming into view, the first landing ring) would otherwise stall that
+   * frame: once to compile, and once more for the round trip to the GPU that fetches its uniforms.
+   */
+  private warmUp(): void {
+    const r = this.renderer;
+    let running = false;
+    const begin = (): void => {
+      if (running) return;
+      running = true;
+      // the first use of a program asks the GPU for its uniforms and attributes: ask now, not mid-frame
+      for (const p of r.info.programs ?? []) {
+        p.getUniforms();
+        p.getAttributes();
+      }
+      r.setAnimationLoop(() => this.frame());
+    };
+    Promise.all([r.compileAsync(this.lakebed.scene, this.camera), r.compileAsync(this.scene, this.camera)]).then(begin, begin);
+    setTimeout(begin, 6000); // never wait for ever on a driver that does not report back
   }
 
   private start(): void {
@@ -801,7 +825,8 @@ class Game {
     this.camTarget.x = damp(this.camTarget.x, p.x + p.vx * lead + ax, 6, dt);
     this.camTarget.z = damp(this.camTarget.z, p.z + p.vz * lead + az, 6, dt);
     this.camTarget.y = damp(this.camTarget.y, 0.6 + p.y * 0.35 + zoom * 6, 6, dt);
-    let dist = 20 + Math.min(p.speed, 18) * 0.32 + zoom * 34;
+    this.camSpeed = damp(this.camSpeed, Math.min(p.speed, 18), 3.5, dt);
+    let dist = 20 + this.camSpeed * 0.32 + zoom * 34;
     const ov = this.camOverride;
     if (ov) {
       dist = ov.dist;
